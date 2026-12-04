@@ -3,8 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools import interrupt
-from tools import process_registry as module
+from tools import context as interrupt
+from terminal_backends import process_registry as module
 
 
 class ObservationClock:

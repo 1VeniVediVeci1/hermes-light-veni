@@ -18,14 +18,14 @@ from gateway.run import GatewayRunner
 from gateway.run_turn_runner import TurnRunner
 from gateway.session import SessionSource
 from gateway.turn_context import TurnContext
-from tools.approval_context import reset_current_session_key, set_current_session_key
-from tools.process_registry import ProcessRegistry
+from approval.context import reset_current_session_key, set_current_session_key
+from terminal_backends.process_registry import ProcessRegistry
 
 
 @pytest.fixture
 def runtime(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    import tools.process_registry as pr
+    import terminal_backends.process_registry as pr
     registry = ProcessRegistry()
     monkeypatch.setattr(pr, "process_registry", registry)
     from gateway.config import GatewayConfig
@@ -58,6 +58,12 @@ def runtime(tmp_path, monkeypatch):
         runner.close_all_session_db_handles()
 
 
+def _create_delegate(rt, session_id):
+    from persistence.conversation.sessions import NewSession
+    rt.runner.session_store.persistence.sessions.create(
+        NewSession(session_id, "subagent", model_config={"_delegate_from": rt.parent}))
+
+
 def exited_process(rt, code=0):
     # Real reader/exit path. No mocked ProcessSession.mark_exited.
     session = rt.registry.spawn_local(f"printf 'probe-result\\n'; exit {code}",
@@ -79,6 +85,20 @@ def admit(rt, session):
     rt.adapter.handle_message.side_effect = insert
     assert asyncio.run(rt.runner._inject_watch_notification("queued receipt", completion(rt, session))) is True
     return rt.adapter.handle_message.await_args.args[0]
+
+
+def test_busy_admission_does_not_wait_for_registry_persistence(runtime):
+    from concurrent.futures import ThreadPoolExecutor
+
+    session = exited_process(runtime)
+    # Saving another process's exit may hold this lock while the gateway
+    # admits the completed session's typed notice on its event loop.
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        with runtime.registry._lock:
+            event = worker.submit(admit, runtime, session).result(timeout=5)
+    assert process_batch_for_event(event) is not None
+    assert attach(runtime, fresh_tool_row()) is not None
+    assert not refresh_process_event(event)
 
 
 def fresh_tool_row():
@@ -173,9 +193,8 @@ def test_active_fanin_accumulated_beyond_short_window_has_one_idle_wake(runtime)
 @pytest.mark.parametrize("handed_off", [False, True])
 def test_verified_child_notice_does_not_rewrite_typed_producer_or_repeat(runtime, tmp_path, monkeypatch, handed_off):
     """Opt-in child notices and real handoff reach the parent once without stealing its data."""
-    db = runtime.runner.session_store._db
     child = "typed-delegate-worker"
-    db.create_session(child, source="subagent", model_config={"_delegate_from": runtime.parent})
+    _create_delegate(runtime, child)
     gate = tmp_path / "release-process"
     import shlex
     command = f"while [ ! -f {shlex.quote(str(gate))} ]; do sleep 0.01; done; printf 'actual-handoff-output\\n'"
@@ -210,8 +229,9 @@ def test_verified_child_notice_does_not_rewrite_typed_producer_or_repeat(runtime
         assert process_batch_for_event(admitted[0]) is None
         assert not runtime.registry.is_completion_consumed(session.id)
         assert session.parent_session_id == child
-        assert db.get_session(runtime.parent)["ended_at"] is None
-        assert db.get_session(child)["ended_at"] is None
+        sessions = runtime.runner.session_store.persistence.sessions
+        assert sessions.get(runtime.parent).ended_at is None
+        assert sessions.get(child).ended_at is None
     finally:
         gate.touch()
         runtime.registry.wait(session.id, timeout=2)
@@ -440,47 +460,44 @@ def test_committed_claim_markers_are_pruned_without_reviving_shadow(runtime):
 
 
 @pytest.mark.parametrize("delivery", ["inline", "idle"])
-def test_real_compression_lineage_keeps_original_completion_owner(runtime, tmp_path, delivery):
-    from hermes_state import SessionDB
+def test_real_compression_lineage_keeps_original_completion_owner(runtime, delivery):
     from gateway.process_completions import claim_idle_process_batch
-    db = SessionDB(tmp_path / "lineage.db")
-    try:
-        db.create_session(runtime.parent, source="telegram")
-        session = exited_process(runtime)
-        event = admit(runtime, session)
-        db.end_session(runtime.parent, "compression")
-        child = "canonical-compression-child"
-        db.create_session(child, source="telegram", parent_session_id=runtime.parent)
-        assert db.get_compression_tip(runtime.parent) == child
-        runtime.agent.session_id = child
-        runtime.agent._session_db = db
-        if delivery == "inline":
-            assert attach(runtime, fresh_tool_row())
-        else:
-            token, claimed = claim_idle_process_batch(process_batch_for_event(event),
-                session_key=runtime.key, parent_session_id=child, session_db=db)
-            assert len(claimed) == 1
-        assert runtime.registry.is_completion_consumed(session.id)
-        assert dequeue(runtime) is None
-    finally:
-        db.close()
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    from tests.fixtures.storage_seed import seed_messages
+    db = runtime.runner.session_store.persistence
+    seed_messages(db, runtime.parent, {"role": "user", "content": "first"})
+    session = exited_process(runtime)
+    event = admit(runtime, session)
+    child = "canonical-compression-child"
+    db.lineage.publish_compression_child(
+        runtime.parent, CompressionChild(session_id=child, source="telegram"),
+        [NewMessage.from_live({"role": "user", "content": "summary"})], require_compression_lease=False)
+    assert db.lineage.tip(runtime.parent) == child
+    runtime.agent.session_id = child
+    runtime.agent._session_db = db
+    if delivery == "inline":
+        assert attach(runtime, fresh_tool_row())
+    else:
+        token, claimed = claim_idle_process_batch(process_batch_for_event(event),
+            session_key=runtime.key, parent_session_id=child, session_db=db)
+        assert len(claimed) == 1
+    assert runtime.registry.is_completion_consumed(session.id)
+    assert dequeue(runtime) is None
 
 
-def test_reset_child_is_not_a_compression_target(runtime, tmp_path):
-    from hermes_state import SessionDB
-    db = SessionDB(tmp_path / "reset.db")
-    try:
-        db.create_session(runtime.parent, source="telegram")
-        session = exited_process(runtime)
-        admit(runtime, session)
-        db.end_session(runtime.parent, "reset")
-        db.create_session("reset-child", source="telegram", parent_session_id=runtime.parent)
-        runtime.agent.session_id = "reset-child"
-        runtime.agent._session_db = db
-        assert attach(runtime, fresh_tool_row()) is None
-        assert not runtime.registry.is_completion_consumed(session.id)
-    finally:
-        db.close()
+def test_reset_child_is_not_a_compression_target(runtime):
+    from persistence.conversation.sessions import NewSession, SessionLineageKind
+    db = runtime.runner.session_store.persistence
+    session = exited_process(runtime)
+    admit(runtime, session)
+    db.sessions.end(runtime.parent, "reset")
+    db.sessions.create(NewSession("reset-child", "telegram", parent_session_id=runtime.parent,
+                                  lineage_kind=SessionLineageKind.RESET))
+    runtime.agent.session_id = "reset-child"
+    runtime.agent._session_db = db
+    assert attach(runtime, fresh_tool_row()) is None
+    assert not runtime.registry.is_completion_consumed(session.id)
 
 
 def test_concurrent_automatic_claims_have_one_owner(runtime):
@@ -504,8 +521,7 @@ def test_mixed_batch_never_surfaces_invalid_typed_sibling(runtime, monkeypatch, 
     watcher_parent = runtime.parent
     if child_notice:
         watcher_parent = "audit-real-delegated-child"
-        runtime.runner.session_store._db.create_session(watcher_parent, source="subagent",
-            model_config={"_delegate_from": runtime.parent})
+        _create_delegate(runtime, watcher_parent)
         session.parent_session_id = watcher_parent
         session.owner_task_id = "sa-audit-child"
     monkeypatch.setattr(ProcessRegistry, "_surface_child_process_notifications", staticmethod(lambda: True))
@@ -539,8 +555,7 @@ def test_sibling_acknowledged_during_preflight_is_removed_from_admitted_text(run
     watcher_parent = runtime.parent
     if child_notice:
         watcher_parent = "audit-consumption-delegate"
-        runtime.runner.session_store._db.create_session(watcher_parent, source="subagent",
-            model_config={"_delegate_from": runtime.parent})
+        _create_delegate(runtime, watcher_parent)
         for session in sessions:
             session.parent_session_id = watcher_parent
             session.owner_task_id = "sa-audit-child"

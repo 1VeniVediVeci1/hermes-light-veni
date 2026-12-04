@@ -118,17 +118,21 @@ class ProcessCompletionInbox:
         from agent.estop import is_engaged
         if is_engaged():
             return None
-        from tools.process_registry import process_registry
-        from tools.approval_context import get_current_session_key
+        from terminal_backends.process_registry import process_registry
+        from approval.context import get_current_session_key
         token = "inline:" + uuid.uuid4().hex
         claimed = []
         with self._lock:
-            for batch in self._batches:
-                claimed.extend(batch.claim(
-                    process_registry, session_key=get_current_session_key() or "",
-                    parent_session_id=str(agent.session_id or ""), owner_task_id=owner_task_id,
-                    claim_id=token, session_db=getattr(agent, "_session_db", None),
-                ))
+            batches = list(self._batches)
+        # Lineage proof can read SQLite: do not hold the inbox lock the gateway uses
+        # to add a batch or check a pending shadow while proving a claim.
+        for batch in batches:
+            claimed.extend(batch.claim(
+                process_registry, session_key=get_current_session_key() or "",
+                parent_session_id=str(agent.session_id or ""), owner_task_id=owner_task_id,
+                claim_id=token, session_db=getattr(agent, "_session_db", None),
+            ))
+        with self._lock:
             # Merging into a consumed shadow calls add() again on the gateway
             # thread, so removing empty batches here cannot lose a racing sibling.
             self._batches[:] = [batch for batch in self._batches if batch.unread(process_registry)]
@@ -156,7 +160,7 @@ def attach_process_completions(agent, tool_message, *, owner_task_id):
 
 def refund_process_completions(tool_message, receipt):
     if receipt is not None:
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
         token, events, original_content = receipt
         process_registry.release_completion_events(events, claim_id=token)
         tool_message["content"] = original_content

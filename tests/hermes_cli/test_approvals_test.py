@@ -1,6 +1,6 @@
 """Tests for ``hermes approvals test`` — dry-run approval verdict CLI.
 
-The tester must compose the REAL runtime evaluators from ``tools.approval``
+The tester must compose the REAL runtime evaluators from ``approval.gate``
 (detect_hardline_command, _match_user_deny_rule, detect_dangerous_command,
 the container-skip gate, and the same ``_command_detection_variants``
 normalization/de-obfuscation path) — never reimplement them. It is strictly
@@ -15,9 +15,9 @@ import json
 
 import pytest
 
-import tools.approval as A
-from tools import approval_prompt
-from tools import approval_context
+import approval.gate as A
+from approval import prompt as approval_prompt
+from approval import context as approval_context
 from hermes_cli import approvals_test as at
 
 
@@ -62,6 +62,17 @@ class TestVerdicts:
         assert rc == 3
         assert "hardline-deny" in out
         assert "system shutdown/reboot" in out
+
+    def test_local_hardline_exception_in_the_gate_and_dry_run(self, isolated_approvals, monkeypatch):
+        # Only evaluate the command; never execute it. User deny still wins.
+        command = "sudo re" + "boot"
+        config = {"mode": "off", "hardline_allow": ["*reboot*"]}
+        monkeypatch.setattr(approval_context, "_get_approval_config", lambda: config)
+        assert A.check_all_command_guards(command, "local")["approved"]
+        assert at.evaluate_command(command)["verdict"] == "allow"
+        config["deny"] = ["*reboot*"]
+        assert not A.check_all_command_guards(command, "local")["approved"]
+        assert at.evaluate_command(command)["verdict"] == "user-deny"
 
     def test_dangerous_command_asks_with_exit_2(self, isolated_approvals, capsys):
         rc = at.approvals_test_command(_args(["rm", "-rf", "~/project/build"]))

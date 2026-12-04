@@ -13,7 +13,7 @@ from gateway.run_notifications import GatewayNotificationsMixin
 from gateway.session_context import clear_session_vars, set_session_vars
 from hermes_state import SessionDB
 from run_agent import AIAgent
-from tools.approval_context import reset_current_session_key, set_current_session_key
+from approval.context import reset_current_session_key, set_current_session_key
 
 
 def tool_round(agent, messages, name, arguments, call_id, owner):
@@ -29,7 +29,8 @@ def tool_round(agent, messages, name, arguments, call_id, owner):
 
 @pytest.mark.parametrize("launch_path", ["direct", "execute_code"])
 def test_real_tool_boundary_and_bridge_ownership(tmp_path, monkeypatch, launch_path):
-    import tools.process_registry as pr
+    import terminal_backends.process_registry as pr
+    from tools import process_manage_tool
     from tools.code_kernel import shutdown_all_kernels
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -38,6 +39,7 @@ def test_real_tool_boundary_and_bridge_ownership(tmp_path, monkeypatch, launch_p
     (tmp_path / "config.yaml").write_text("terminal:\n  backend: local\napprovals:\n  mode: 'off'\ncompression:\n  enabled: false\nmodel:\n  context_length: 128000\n")
     registry = pr.ProcessRegistry()
     monkeypatch.setattr(pr, "process_registry", registry)
+    monkeypatch.setattr(process_manage_tool, "process_registry", registry)
     parent, key = f"boundary-{launch_path}", f"agent:main:telegram:dm:{launch_path}"
     tokens = set_session_vars(platform="telegram", chat_id=launch_path, chat_type="dm",
                               session_key=key, session_id=parent, cwd=str(tmp_path))

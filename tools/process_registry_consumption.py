@@ -4,7 +4,9 @@ from hermes_constants import hermes_home_key
 
 
 class CompletionConsumptionMixin:
-    _lock: Any
+    # No I/O, session lock, or registry lock under this lock. Gateway admission
+    # and explicit acknowledgements share it for their short claim transitions.
+    _completion_lock: Any
     _running: dict
     _finished: dict
     _completion_consumed: set
@@ -19,7 +21,7 @@ class CompletionConsumptionMixin:
     def _mark_completion_consumed(self, session_id):
         # wait/log/kill still return snapshots on an explicit reread. Their acknowledgement
         # wins over a pending automatic claim, so a failed automatic flush cannot refund it.
-        with self._lock:
+        with self._completion_lock:
             self._completion_consumed.add(session_id)
             self._completion_claims[session_id] = "explicit"
             self._completion_pending_routes.pop(session_id, None)
@@ -49,7 +51,7 @@ class CompletionConsumptionMixin:
 
         Output remains in the bounded batch payload, not an unbounded ProcessSession pin.
         """
-        with self._lock:
+        with self._completion_lock:
             for event in events:
                 if self._unread_completion_locked(
                     event, session_key=event.get("session_key"),
@@ -60,7 +62,7 @@ class CompletionConsumptionMixin:
 
     def unread_completion_events(self, events, *, session_key, parent_session_id, owner_task_id, process_home=None):
         home = process_home if process_home is not None else hermes_home_key()
-        with self._lock:
+        with self._completion_lock:
             return [event for event in events if self._unread_completion_locked(
                 event, session_key=session_key, parent_session_id=parent_session_id,
                 owner_task_id=owner_task_id, home=home)]
@@ -68,7 +70,7 @@ class CompletionConsumptionMixin:
     def claim_completion_events(self, events, *, session_key, parent_session_id, owner_task_id, claim_id):
         """Final check and ownership transfer under the SAME lock as explicit acknowledgement."""
         home = hermes_home_key()
-        with self._lock:
+        with self._completion_lock:
             claimed = []
             for event in events:
                 if self._unread_completion_locked(
@@ -85,7 +87,7 @@ class CompletionConsumptionMixin:
             return claimed
 
     def commit_completion_events(self, events, *, claim_id):
-        with self._lock:
+        with self._completion_lock:
             for event in events:
                 sid = event["session_id"]
                 if self._completion_claims.get(sid) == claim_id:
@@ -93,7 +95,7 @@ class CompletionConsumptionMixin:
 
     def release_completion_events(self, events, *, claim_id):
         """A failed canonical append/flush refunds only its own claim, never a later wait/log."""
-        with self._lock:
+        with self._completion_lock:
             for event in events:
                 sid = event["session_id"]
                 if self._completion_claims.get(sid) == claim_id:

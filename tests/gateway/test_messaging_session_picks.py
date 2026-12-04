@@ -77,6 +77,7 @@ async def test_a_reasoning_pick_on_a_compressed_messaging_chat_is_the_chats_next
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures('authority_cwd_in_tmp')
 async def test_a_model_pick_on_a_messaging_chat_is_the_chats_next_turn_model(tmp_path, monkeypatch):
     from hermes_cli import model_selection_guards, model_switch
     monkeypatch.setattr(model_switch, 'switch_model', lambda **k: model_switch.ModelSwitchResult(
@@ -130,6 +131,7 @@ async def test_a_messaging_pick_is_fenced_by_its_receipt_and_revision(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures('authority_cwd_in_tmp')
 async def test_a_cold_model_pick_resolves_against_the_chats_saved_provider(tmp_path, monkeypatch):
     """After a restart the chat's /model override lives only in the session store: a bare model pick
     resolves against that saved provider and base URL and keeps them, not config.yaml's provider."""

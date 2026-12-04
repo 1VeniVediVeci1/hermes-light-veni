@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 import agent.tool_executor as tool_executor
-from tools import process_registry, tool_search
+from tools import process_manage_tool, deferral as tool_search
 
 
 @pytest.fixture
@@ -22,7 +22,7 @@ def execution_context(monkeypatch):
     )
     emitted = []
     ticks = count()
-    deferred_names = frozenset({process_registry.PROCESS_SCHEMA["name"], "web_extract"})
+    deferred_names = frozenset({process_manage_tool.PROCESS_SCHEMA["name"], "web_extract"})
     monkeypatch.setattr(
         tool_search, "load_config_readonly",
         lambda: SimpleNamespace(effective_defer_tools=deferred_names),

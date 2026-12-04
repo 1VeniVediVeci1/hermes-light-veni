@@ -330,14 +330,16 @@ def test_registered_tool_real_stdio_probe_preserves_live_clients(config_home, tm
     """Actual SDK server, real registry dispatch and config write; no mocked MCP boundary."""
     import mcp
     from tools.registry import registry
-    from tools.mcp_tool_discovery import register_mcp_servers
-    from tools.mcp_tool_lifecycle import shutdown_mcp_servers
+    from tools.mcp.discovery import register_mcp_servers
+    from tools.mcp.lifecycle import shutdown_mcp_servers
 
     path, initial = config_home
     script = tmp_path / "fixture_server.py"
     starts = tmp_path / "starts.jsonl"
     script.write_text(
-        'import json, os, sys\n'
+        'import json, os, site, sys\n'
+        # The bare Python sees PYTHONPATH but would not process pywin32's .pth.
+        'site.addsitedir(os.environ["PYTHONPATH"])\n'
         'from mcp.server import MCPServer\n'
         'with open(os.environ["FIXTURE_STARTS"], "a") as f:\n'
         '    f.write(json.dumps({"pid": os.getpid(), "mode": sys.argv[1], "python": sys.executable}) + "\\n")\n'
@@ -370,13 +372,14 @@ def test_registered_tool_real_stdio_probe_preserves_live_clients(config_home, tm
         })
         assert isinstance(raw, str)
         result = json.loads(raw)
-        assert result["targets"][0]["state"] == "updated", result
+        target = result["targets"][0]
+        assert target["state"] == "updated", target.get("detail")
         assert result["targets"][0]["reload_required"] is True
         saved = read_config(path)
         assert saved["mcp_servers"]["custom"]["command"] == new_python
         assert saved["mcp_servers"]["custom"]["env"] == child_env
         assert saved["mcp_servers"]["peer"] == initial["mcp_servers"]["peer"]
-        launches = [json.loads(line) for line in starts.read_text().splitlines()]
+        launches = [json.loads(line) for line in starts.read_text().splitlines() if line.strip()]
         assert any(s["mode"] == "new" and s["python"] == new_python for s in launches)
         # Saving the new launch is deliberately distinct from activating it.
         assert "fixture-old" in registry.dispatch("mcp__custom__ping", {})

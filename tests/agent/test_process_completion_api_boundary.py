@@ -13,11 +13,11 @@ from gateway.session import SessionSource
 from gateway.session_context import clear_session_vars, set_session_vars
 from hermes_state import SessionDB
 from run_agent import AIAgent
-from tools.approval_context import reset_current_session_key, set_current_session_key
+from approval.context import reset_current_session_key, set_current_session_key
 
 
 def test_completion_arriving_during_api_reaches_next_request_without_new_user(tmp_path, monkeypatch):
-    import tools.process_registry as pr
+    import terminal_backends.process_registry as pr
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("TERMINAL_ENV", "local")
     (tmp_path / "config.yaml").write_text(

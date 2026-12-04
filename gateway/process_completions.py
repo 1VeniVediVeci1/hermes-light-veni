@@ -31,7 +31,7 @@ def build_process_batch(events):
         return None
     batch = ProcessCompletionBatch(*(first[k] for k in fields))
     batch.add(events)
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     process_registry.retain_completion_events(batch.snapshot())
     return batch
 
@@ -44,7 +44,7 @@ def refresh_process_event(event, *, session_key=None, parent_session_id=None):
         return False
     if parent_session_id is not None and batch.parent_session_id != parent_session_id:
         return False
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     events = batch.unread(process_registry)
     if not events:
         return False
@@ -147,7 +147,7 @@ def has_pending_process_shadow(runner, event, adapter):
 
 
 def claim_idle_process_batch(batch, *, session_key, parent_session_id, session_db=None):
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     import uuid
     token = "idle:" + uuid.uuid4().hex
     from agent.estop import is_engaged
