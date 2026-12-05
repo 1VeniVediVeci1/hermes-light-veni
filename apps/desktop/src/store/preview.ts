@@ -11,6 +11,7 @@ import { readJson, writeKey } from '@/lib/storage'
 import { normalize } from '@/lib/text'
 
 import { recordFeatureUse } from './desktop-metrics'
+import { noteHostFilesChanged } from './host-files'
 import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from './layout'
 import { clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
 import {
@@ -1001,6 +1002,12 @@ export function openPreview(
   }
 
   $previewTabs.set(existing ? current.map(item => (item === existing ? tab : item)) : [...current, tab])
+
+  // Opening a file that already has a tab asks to see it now: it may have
+  // changed on the host since that tab read it.
+  if (existing && target.kind === 'file') {
+    noteHostFilesChanged()
+  }
 
   setPendingRuntime(id, tab.sessionId == null && !tab.pinned ? runtimeId : null)
 

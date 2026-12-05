@@ -28,6 +28,7 @@ import {
   DesktopFileMissingError,
   desktopFsCacheKey,
   desktopGitRoot,
+  isDesktopFsRemoteMode,
   isReadFileErrorResult,
   readDesktopFileDataUrl,
   readDesktopFileText,
@@ -49,6 +50,7 @@ import {
 } from '@/lib/preview-markdown-links'
 import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { cn } from '@/lib/utils'
+import { $hostFilesEpoch } from '@/store/host-files'
 import { markPreviewTabMissing, openPreview, type PreviewTarget } from '@/store/preview'
 import { setPreviewDirty } from '@/store/preview-edit'
 import { $connection, $currentCwd } from '@/store/session'
@@ -164,6 +166,8 @@ export function PreviewEmptyState({
 
 interface LocalPreviewState {
   binary?: boolean
+  /** What the shown content was read for (connection, session, path, kind). */
+  contentKey?: string
   dataUrl?: string
   /** Working-tree-vs-HEAD unified diff, when the file has uncommitted changes. */
   diff?: string
@@ -770,6 +774,10 @@ export function LocalFilePreview({
   const filePath = filePathForTarget(target)
   const isImage = target.previewKind === 'image'
   const isPdf = target.previewKind === 'pdf'
+  // The pane's native file watch is local-only; a remote gateway's file is
+  // re-read whenever the host may have changed it.
+  const hostFilesEpoch = useStore($hostFilesEpoch)
+  const hostEpoch = isDesktopFsRemoteMode() ? hostFilesEpoch : 0
 
   // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
@@ -792,6 +800,12 @@ export function LocalFilePreview({
 
   useEffect(() => {
     let active = true
+    const kind = isImage ? 'image' : isPdf ? 'pdf' : 'text'
+    const contentKey = [fsCacheKey, sessionId ?? '', filePath, kind, forcePreview ? 'forced' : ''].join('\0')
+
+    // A re-read of what is already on screen (a host change, a reload) keeps it
+    // there until the new bytes land, and changes nothing when they match.
+    const shows = (prev: LocalPreviewState) => prev.contentKey === contentKey && !prev.loading && !prev.error
 
     async function load() {
       if (blockedByTarget) {
@@ -806,7 +820,7 @@ export function LocalFilePreview({
         return
       }
 
-      setState({ loading: true })
+      setState(prev => (shows(prev) ? prev : { contentKey, loading: true }))
 
       try {
         if (isImage || isPdf) {
@@ -815,7 +829,7 @@ export function LocalFilePreview({
           const dataUrl = target.dataUrl || (await readDesktopFileDataUrl(filePath, { sessionId }))
 
           if (active) {
-            setState({ dataUrl, loading: false })
+            setState(prev => (shows(prev) && prev.dataUrl === dataUrl ? prev : { contentKey, dataUrl, loading: false }))
           }
 
           return
@@ -826,13 +840,24 @@ export function LocalFilePreview({
         if (active) {
           const shouldBlock = !forcePreview && result.binary
 
-          setState({
+          const next: LocalPreviewState = {
             binary: result.binary,
+            contentKey,
             language: result.language || target.language || 'text',
             loading: false,
             text: shouldBlock ? undefined : result.text,
             truncated: result.truncated
-          })
+          }
+
+          setState(prev =>
+            shows(prev) &&
+            prev.text === next.text &&
+            prev.binary === next.binary &&
+            prev.truncated === next.truncated &&
+            prev.language === next.language
+              ? prev
+              : next
+          )
 
           // Best-effort: fetch the file's working-tree-vs-HEAD diff so the
           // preview can offer a DIFF view when there are uncommitted changes.
@@ -841,9 +866,13 @@ export function LocalFilePreview({
             try {
               const root = await desktopGitRoot(filePath)
               const diff = root ? await desktopFileDiff(root, filePath) : ''
+              // A re-read may keep the shown state, so also clear a diff that went away.
+              const nextDiff = diff.trim() ? diff : undefined
 
-              if (active && diff.trim()) {
-                setState(prev => (prev.text === result.text ? { ...prev, diff } : prev))
+              if (active) {
+                setState(prev =>
+                  prev.text === result.text && prev.diff !== nextDiff ? { ...prev, diff: nextDiff } : prev
+                )
               }
             } catch {
               // No diff available; the preview just shows source.
@@ -861,11 +890,18 @@ export function LocalFilePreview({
             markPreviewTabMissing(target.url)
           }
 
-          setState({
-            error: error instanceof Error ? error.message : String(error),
-            loading: false,
-            missing
-          })
+          // A failed re-read keeps the content on screen; only a confirmed
+          // absence replaces it.
+          setState(prev =>
+            !missing && shows(prev)
+              ? prev
+              : {
+                  contentKey,
+                  error: error instanceof Error ? error.message : String(error),
+                  loading: false,
+                  missing
+                }
+          )
         }
       }
     }
@@ -880,6 +916,7 @@ export function LocalFilePreview({
     filePath,
     forcePreview,
     fsCacheKey,
+    hostEpoch,
     isImage,
     isPdf,
     isText,

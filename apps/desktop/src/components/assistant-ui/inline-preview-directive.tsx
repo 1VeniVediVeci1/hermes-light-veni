@@ -8,6 +8,7 @@ import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { useThemeEpoch } from '@/hooks/use-theme-epoch'
 import { isReadFileErrorResult, readDesktopFileText } from '@/lib/desktop-fs'
 import { localPreviewTarget } from '@/lib/local-preview'
+import { $hostFilesEpoch } from '@/store/host-files'
 
 /**
  * `::preview{file="…"}` — a workspace HTML file rendered LIVE inside the
@@ -375,6 +376,10 @@ function InlineHtmlFrame({
   // Resolve against THIS session's cwd (the file was written by its agent).
   const resolved = localPreviewTarget(file, cwd || undefined)
   const path = resolved?.path ?? null
+  // The widget is a live file: the agent answers its intents by rewriting it.
+  // Re-read whenever the host may have changed files; an equal document is a
+  // no-op, so an unchanged widget keeps its state.
+  const hostFilesEpoch = useStore($hostFilesEpoch)
 
   useEffect(() => {
     // Wait for turn settle: mid-stream the file is often mid-write, and a
@@ -400,6 +405,7 @@ function InlineHtmlFrame({
         if (result.binary || !result.text) {
           setFailed(true)
         } else {
+          setFailed(false)
           setDoc(result.text)
         }
       })
@@ -408,7 +414,7 @@ function InlineHtmlFrame({
     return () => {
       alive = false
     }
-  }, [path, streaming])
+  }, [hostFilesEpoch, path, streaming])
 
   useEffect(() => {
     // Human-speed gate on widget intents. A closure local, not state: it's
@@ -480,7 +486,8 @@ function InlineHtmlFrame({
     return withInlineChrome(doc, token, themePrelude(vars, font, colorScheme))
   }, [vars, font, colorScheme, doc, token])
 
-  if (!path || failed) {
+  // A failed re-read keeps the last good document on screen.
+  if (!path || (failed && doc === null)) {
     return <PreviewAttachment target={file} />
   }
 

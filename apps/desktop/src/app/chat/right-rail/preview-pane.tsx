@@ -12,10 +12,15 @@ import { PanelEmpty } from '@/app/overlays/panel'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { Tip } from '@/components/ui/tooltip'
 import { type Translations, useI18n } from '@/i18n'
-import { isDesktopFsRemoteMode, isReadFileErrorResult } from '@/lib/desktop-fs'
+import { isDesktopFsRemoteMode, isReadFileErrorResult, readDesktopFileDataUrl } from '@/lib/desktop-fs'
 import { guardGuestPointers } from '@/lib/guest-pointer-guard'
 import { hostHas } from '@/lib/host-capabilities'
-import { isLoopbackPreviewUrl, openPreviewTargetInBrowser, remoteHtmlPreviewDocument } from '@/lib/local-preview'
+import {
+  isLoopbackPreviewUrl,
+  openPreviewTargetInBrowser,
+  remoteHtmlPreviewDocument,
+  validatedRemoteHtmlDataUrl
+} from '@/lib/local-preview'
 import { isRemoteGateway } from '@/lib/media'
 import {
   addAnnotatePin,
@@ -32,6 +37,7 @@ import { admitPreviewExternalUrl, PREVIEW_EXTERNAL_CHANNEL } from '@/lib/preview
 import { reachablePreviewUrl } from '@/lib/preview-reach'
 import { rafCoalesce } from '@/lib/raf-coalesce'
 import { cn } from '@/lib/utils'
+import { $hostFilesEpoch } from '@/store/host-files'
 import { notify, notifyError } from '@/store/notifications'
 import {
   $browserPages,
@@ -403,9 +409,19 @@ export function PreviewPane({
   const usesBrowserIframe = webSurface === 'iframe'
   const usesWebview = webSurface === 'webview'
 
+  // A remote HTML file renders from bytes read when its tab opened; the effect
+  // below re-reads them. Keyed to the opened bytes, so a reopen (which reads
+  // fresh ones) wins over an older re-read.
+  const hostFilesEpoch = useStore($hostFilesEpoch)
+  const [remoteHtmlRead, setRemoteHtmlRead] = useState<{ base: string; dataUrl: string } | null>(null)
+  const remoteHtmlPath = isRemoteHtml ? target.path || target.source : ''
+
+  const remoteHtmlDataUrl =
+    remoteHtmlRead && remoteHtmlRead.base === target.dataUrl ? remoteHtmlRead.dataUrl : target.dataUrl
+
   const remoteHtmlDocument = useMemo(
-    () => (isRemoteHtml ? remoteHtmlPreviewDocument(target.dataUrl!) : null),
-    [isRemoteHtml, target.dataUrl]
+    () => (isRemoteHtml && remoteHtmlDataUrl ? remoteHtmlPreviewDocument(remoteHtmlDataUrl) : null),
+    [isRemoteHtml, remoteHtmlDataUrl]
   )
 
   const currentLabel = compactUrl(currentUrl)
@@ -483,7 +499,9 @@ export function PreviewPane({
   const reloadPreview = useCallback(() => {
     setLoadError(null)
 
-    if (!isWebPreview) {
+    // Remote HTML is a document built from read bytes, not a page a guest can
+    // reload: re-read the bytes instead.
+    if (!isWebPreview || isRemoteHtml) {
       setLocalReloadKey(key => key + 1)
 
       return
@@ -494,7 +512,7 @@ export function PreviewPane({
     } else {
       navigationRef.current?.reload?.()
     }
-  }, [isWebPreview])
+  }, [isRemoteHtml, isWebPreview])
 
   const annotateGuest = useCallback(() => createPreviewAnnotateGuest(webviewRef.current), [])
 
@@ -1081,6 +1099,41 @@ export function PreviewPane({
       }
     }
   }, [appendConsoleEntry, copy, reloadPreview, target.kind, target.url])
+
+  // The watch above is local-only. A remote HTML file's bytes are re-read when
+  // shown, on reload, and whenever the host may have changed the file; equal
+  // bytes leave the rendered document (and its state) alone.
+  useEffect(() => {
+    const base = target.dataUrl
+
+    if (!remoteHtmlPath || !base) {
+      return
+    }
+
+    let active = true
+
+    readDesktopFileDataUrl(remoteHtmlPath, { sessionId }).then(
+      raw => {
+        const dataUrl = validatedRemoteHtmlDataUrl(raw)
+
+        if (active && dataUrl) {
+          setRemoteHtmlRead(prev => (prev?.base === base && prev.dataUrl === dataUrl ? prev : { base, dataUrl }))
+        }
+      },
+      error => {
+        if (active) {
+          appendConsoleEntry({
+            level: 2,
+            message: copy.watchFailed(error instanceof Error ? error.message : String(error))
+          })
+        }
+      }
+    )
+
+    return () => {
+      active = false
+    }
+  }, [appendConsoleEntry, copy, hostFilesEpoch, localReloadKey, remoteHtmlPath, sessionId, target.dataUrl])
 
   // The guest is created ONCE per preview kind and reused across URL changes
   // within the session (#120265): an external target.url change steers the
