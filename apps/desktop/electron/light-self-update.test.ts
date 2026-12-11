@@ -1,3 +1,4 @@
+import type * as ChildProcess from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
@@ -12,12 +13,14 @@ import type { UpdaterStatusWire } from './updater'
 const { fetch, getPath, spawn } = vi.hoisted(() => ({ fetch: vi.fn(), getPath: vi.fn(), spawn: vi.fn() }))
 vi.mock('electron', () => ({ app: { isPackaged: true, getPath }, net: { fetch } }))
 vi.mock('node:child_process', async importOriginal => ({
-  ...(await importOriginal<typeof import('node:child_process')>()),
+  ...(await importOriginal<typeof ChildProcess>()),
   spawn,
   // Fake extraction and swap subprocesses; exercise actual streaming, hashing and staging.
   execFile: (_file: string, args: string[], _opts: unknown, done: (error?: unknown) => void) => {
     const payload = path.join(args[3], 'HermesLight')
-    void mkdir(payload).then(() => writeFile(path.join(payload, 'Hermes Light.exe'), '')).then(() => done(), done)
+    void mkdir(payload)
+      .then(() => writeFile(path.join(payload, 'Hermes Light.exe'), ''))
+      .then(() => done(), done)
   }
 }))
 
@@ -42,12 +45,18 @@ describe('portable Light release selection', () => {
 
   it('selects the exact asset and validates the download metadata', () => {
     expect(selectLightRelease(release({ assets: [{ name: 'other.zip' }, asset] }), ownTag)).toEqual({
-      tag, url, size: 123, sha256: 'a1'.repeat(32)
+      tag,
+      url,
+      size: 123,
+      sha256: 'a1'.repeat(32)
     })
     expect(selectLightRelease(release({ assets: [{ ...asset, digest: null }] }), ownTag)?.sha256).toBeUndefined()
-    expect(() => selectLightRelease(release({ assets: [{ ...asset, digest: 'sha256:bad' }] }), ownTag)).toThrow(/digest/)
-    expect(() => selectLightRelease(release({ assets: [{ ...asset, browser_download_url: 'https://example.com' }] }), ownTag))
-      .toThrow(/asset/)
+    expect(() => selectLightRelease(release({ assets: [{ ...asset, digest: 'sha256:bad' }] }), ownTag)).toThrow(
+      /digest/
+    )
+    expect(() =>
+      selectLightRelease(release({ assets: [{ ...asset, browser_download_url: 'https://example.com' }] }), ownTag)
+    ).toThrow(/asset/)
   })
 })
 
@@ -64,7 +73,11 @@ describe('swap failure surfacing', () => {
       'T6 Update failed: Administrator update failed (exit 1)'
     ].join('\r\n')
     expect(lastSwapFailure(log)).toBe('file in use')
-    expect(lastSwapFailure(`${log}\r\nT7 Waiting for 3 and other Hermes Light processes under X\r\nT8 Renamed install to X.old`)).toBeUndefined()
+    expect(
+      lastSwapFailure(
+        `${log}\r\nT7 Waiting for 3 and other Hermes Light processes under X\r\nT8 Renamed install to X.old`
+      )
+    ).toBeUndefined()
     expect(lastSwapFailure('')).toBeUndefined()
   })
 })
@@ -82,40 +95,63 @@ describe('Light update polling', () => {
     vi.useRealTimers()
     vi.unstubAllEnvs()
     for (const [name, descriptor] of processProperties) {
-      if (descriptor) Object.defineProperty(process, name, descriptor)
-      else Reflect.deleteProperty(process, name)
+      if (descriptor) {
+        Object.defineProperty(process, name, descriptor)
+      } else {
+        Reflect.deleteProperty(process, name)
+      }
     }
     processProperties.clear()
-    if (fixture) await rm(fixture, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 })
+    if (fixture) {
+      await rm(fixture, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 })
+    }
   })
 
   async function fixtureUpdater() {
     fixture = await mkdtemp(path.join(process.env.TMPDIR || os.tmpdir(), 'light-update-test-'))
     const install = path.join(fixture, 'install')
     await mkdir(install)
-    await writeFile(path.join(fixture, 'light-release.json'), JSON.stringify({
-      tag: ownTag, repo: '1VeniVediVeci1/hermes-light-veni', asset: name
-    }))
+    await writeFile(
+      path.join(fixture, 'light-release.json'),
+      JSON.stringify({
+        tag: ownTag,
+        repo: '1VeniVediVeci1/hermes-light-veni',
+        asset: name
+      })
+    )
     stubProcess('execPath', path.join(install, 'Hermes Light.exe'))
     stubProcess('resourcesPath', fixture)
     vi.stubEnv('HERMES_LIGHT_DISABLE_UPDATES', '')
     vi.stubEnv('SystemRoot', fixture)
-    if (process.platform !== 'win32') stubProcess('platform', 'win32')
+    if (process.platform !== 'win32') {
+      stubProcess('platform', 'win32')
+    }
     getPath.mockReturnValue(fixture)
 
     const bytes = Buffer.from('test portable archive')
     const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`
-    const metadata = vi.fn((latest = tag) => Response.json(release({
-      tag_name: latest, assets: [{ ...asset, browser_download_url: url.replace(tag, latest), size: bytes.length, digest }]
-    })))
+    const metadata = vi.fn((latest = tag) =>
+      Response.json(
+        release({
+          tag_name: latest,
+          assets: [{ ...asset, browser_download_url: url.replace(tag, latest), size: bytes.length, digest }]
+        })
+      )
+    )
     const download = vi.fn(async () => new Response(bytes))
-    fetch.mockImplementation(async (address: string) => address.endsWith('/latest') ? metadata() : download())
+    fetch.mockImplementation(async (address: string) => (address.endsWith('/latest') ? metadata() : download()))
     const quitForHandoff = vi.fn()
     const onStatus = vi.fn<(status: UpdaterStatusWire) => void>()
     const log = vi.fn()
-    const create = () => createLightSelfUpdater({
-      light: true, primary: true, isQuitting: () => false, quitForHandoff, onStatus, log
-    })!
+    const create = () =>
+      createLightSelfUpdater({
+        light: true,
+        primary: true,
+        isQuitting: () => false,
+        quitForHandoff,
+        onStatus,
+        log
+      })!
     spawn.mockReset()
     spawn.mockImplementation(() => {
       const child = Object.assign(new EventEmitter(), { unref: vi.fn() })
@@ -137,16 +173,23 @@ describe('Light update polling', () => {
     await vi.waitFor(() => expect(onStatus).toHaveBeenCalledTimes(1))
     expect(await updater.check()).toMatchObject({ updateAvailable: true, latestTag: tag })
 
-    metadata.mockImplementationOnce(() => { throw new Error('offline') })
+    metadata.mockImplementationOnce(() => {
+      throw new Error('offline')
+    })
     await vi.advanceTimersByTimeAsync(sixHours)
     await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining('offline')))
     expect(onStatus).toHaveBeenCalledTimes(1)
     expect(await updater.check()).toMatchObject({ latestTag: tag })
 
     const newerTag = 'light-20261124-060000'
-    metadata.mockImplementationOnce(() => Response.json(release({
-      tag_name: newerTag, assets: [{ ...asset, browser_download_url: url.replace(tag, newerTag) }]
-    })))
+    metadata.mockImplementationOnce(() =>
+      Response.json(
+        release({
+          tag_name: newerTag,
+          assets: [{ ...asset, browser_download_url: url.replace(tag, newerTag) }]
+        })
+      )
+    )
     await vi.advanceTimersByTimeAsync(sixHours)
     await vi.waitFor(() => expect(onStatus).toHaveBeenCalledTimes(2))
     expect(await updater.apply(tag)).toEqual({ ok: false, error: 'offer-changed' })
@@ -158,10 +201,20 @@ describe('Light update polling', () => {
     const { bytes, create, download, onStatus, quitForHandoff } = await fixtureUpdater()
     vi.useFakeTimers({ toFake: ['setInterval', 'performance'] })
     let stream!: ReadableStreamDefaultController<Uint8Array>
-    download.mockResolvedValueOnce(new Response(new ReadableStream({ start(controller) { stream = controller } })))
+    download.mockResolvedValueOnce(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            stream = controller
+          }
+        })
+      )
+    )
     const samples: { at: number; percent: number; bytesPerSecond: number }[] = []
     onStatus.mockImplementation(({ lightProgress }) => {
-      if (lightProgress?.stage === 'fetch') samples.push({ ...lightProgress, at: performance.now() })
+      if (lightProgress?.stage === 'fetch') {
+        samples.push({ ...lightProgress, at: performance.now() })
+      }
     })
     const updater = create()
     await updater.check({ force: true })
@@ -176,7 +229,7 @@ describe('Light update polling', () => {
       await expect.poll(async () => (await stat(partialZip)).size).toBe(firstChunk.length)
       expect(spawn).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(350)
-      const percent = Math.floor(100 * firstChunk.length / bytes.length)
+      const percent = Math.floor((100 * firstChunk.length) / bytes.length)
       expect(samples[0]).toMatchObject({ percent: 0, bytesPerSecond: 0 })
       const firstProgress = samples.find(sample => sample.percent === percent)!
       expect(firstProgress.at - samples[0].at).toBeGreaterThanOrEqual(350)
@@ -207,12 +260,17 @@ describe('Light update polling', () => {
     await updater.check({ force: true })
     const reason = 'Portable asset download: HTTP 503'
     expect(await updater.apply(tag)).toEqual({ ok: false, error: 'apply-failed', message: reason })
-    expect(onStatus).toHaveBeenLastCalledWith(expect.objectContaining({ latestTag: tag, message: reason, lightProgress: undefined }))
+    expect(onStatus).toHaveBeenLastCalledWith(
+      expect.objectContaining({ latestTag: tag, message: reason, lightProgress: undefined })
+    )
     expect(spawn).not.toHaveBeenCalled()
     expect(quitForHandoff).not.toHaveBeenCalled()
     expect(await updater.apply(tag)).toEqual({ ok: true, handedOff: true })
 
-    await writeFile(path.join(fixture, 'HermesLightUpdate', tag, 'swap.log'), 'T1 Waiting for 1 under X\nT2 Update failed: file in use')
+    await writeFile(
+      path.join(fixture, 'HermesLightUpdate', tag, 'swap.log'),
+      'T1 Waiting for 1 under X\nT2 Update failed: file in use'
+    )
     const relaunched = create()
     expect(await relaunched.check({ force: true })).toMatchObject({ latestTag: tag, message: 'file in use' })
     expect(await relaunched.apply(tag)).toEqual({ ok: true, handedOff: true })

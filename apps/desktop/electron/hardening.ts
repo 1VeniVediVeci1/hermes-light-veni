@@ -3,6 +3,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { percentDecodedResolvedPathCandidate } from './percent-path-candidate'
+import { shellMessages } from './shell-wording'
+
 const DEFAULT_FETCH_TIMEOUT_MS = 30_000
 const SAFE_ENV_SUFFIXES = new Set(['dist', 'example', 'sample', 'template'])
 const SENSITIVE_EXTENSIONS = new Set(['.kdbx', '.p12', '.pem', '.pfx'])
@@ -186,7 +189,7 @@ function encryptDesktopSecret(value, safeStorageApi, options: { allowPlainText?:
     throw new Error(
       'Secure token storage is unavailable (no OS keyring service was found), so Hermes Desktop cannot save remote gateway tokens. ' +
         'Either enable an OS keyring (e.g. GNOME Keyring or KWallet providing org.freedesktop.secrets) and try again, ' +
-        'confirm the plain-text storage option when prompted in Settings → Gateway, ' +
+        shellMessages.plainTextStoragePrompt() +
         'or set HERMES_DESKTOP_REMOTE_URL and HERMES_DESKTOP_REMOTE_TOKEN in your environment.'
     )
   }
@@ -317,6 +320,11 @@ function setSensitiveHermesHome(hermesHome: null | string | undefined) {
   }
 
   hermesHomes = [...new Set(homes)]
+}
+
+/** The Hermes homes registered with `setSensitiveHermesHome` (given spelling and realpath). */
+function sensitiveHermesHomes(): readonly string[] {
+  return hermesHomes
 }
 
 function realpathOrNull(filePath: string): null | string {
@@ -604,7 +612,7 @@ async function statForIpc(fsImpl: { promises: { stat: typeof fs.promises.stat } 
   try {
     return await fsImpl.promises.stat(resolvedPath)
   } catch (error) {
-    const code = error && typeof error === 'object' ? error.code : ''
+    const code = errorCode(error) || ''
 
     if (code === 'ENOENT' || code === 'ENOTDIR') {
       throw ipcPathError(code || 'ENOENT', `${purpose} failed: ${typeLabel} does not exist.`)
@@ -628,7 +636,7 @@ async function realpathForIpc(fsImpl, resolvedPath, purpose) {
 
     return realPath
   } catch (error) {
-    const code = error && typeof error === 'object' ? error.code : ''
+    const code = errorCode(error) || ''
     throw ipcPathError(
       code || 'read-error',
       `${purpose} failed: ${error instanceof Error ? error.message : String(error)}`
@@ -666,11 +674,10 @@ async function resolveDirectoryForIpc(
   return { realPath, resolvedPath, stat }
 }
 
-async function resolveReadableFileForIpc(
-  filePath,
+async function validateReadableResolvedPathForIpc(
+  resolvedPath: string,
   options: {
     purpose?: string
-    baseDir?: fs.PathOrFileDescriptor
     fs?: typeof fs
     blockSensitive?: boolean
     maxBytes?: number
@@ -678,7 +685,6 @@ async function resolveReadableFileForIpc(
 ) {
   const purpose = String(options.purpose || 'File read')
   const fsImpl = options.fs || fs
-  const resolvedPath = resolveRequestedPathForIpc(filePath, { baseDir: options.baseDir, purpose })
 
   if (options.blockSensitive !== false) {
     rejectSensitiveFilePath(resolvedPath, purpose)
@@ -715,6 +721,22 @@ async function resolveReadableFileForIpc(
   return { realPath, resolvedPath, stat }
 }
 
+async function resolveReadableFileForIpc(
+  filePath,
+  options: {
+    purpose?: string
+    baseDir?: fs.PathOrFileDescriptor
+    fs?: typeof fs
+    blockSensitive?: boolean
+    maxBytes?: number
+  } = {}
+) {
+  const purpose = String(options.purpose || 'File read')
+  const resolvedPath = resolveRequestedPathForIpc(filePath, { baseDir: options.baseDir, purpose })
+
+  return validateReadableResolvedPathForIpc(resolvedPath, options)
+}
+
 async function readFileDataUrlForIpc(
   filePath,
   options: {
@@ -726,9 +748,27 @@ async function readFileDataUrlForIpc(
     mimeType: string
   }
 ): Promise<string> {
+  const purpose = String(options.purpose || 'File read')
   const fsImpl = options.fs || fs
-  const { resolvedPath } = await resolveReadableFileForIpc(filePath, options)
-  const data = await fsImpl.promises.readFile(resolvedPath)
+  const initialResolvedPath = resolveRequestedPathForIpc(filePath, { baseDir: options.baseDir, purpose })
+  let resolved: { realPath: string; resolvedPath: string; stat: fs.Stats }
+
+  try {
+    resolved = await validateReadableResolvedPathForIpc(initialResolvedPath, options)
+  } catch (error) {
+    const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
+    const decoded =
+      code === 'ENOENT' ? percentDecodedResolvedPathCandidate(filePath, initialResolvedPath, options.baseDir) : null
+
+    if (!decoded) {
+      throw error
+    }
+
+    rejectUnsafePathSyntax(decoded, purpose)
+    resolved = await validateReadableResolvedPathForIpc(decoded, options)
+  }
+
+  const data = await fsImpl.promises.readFile(resolved.resolvedPath)
 
   return `data:${options.mimeType};base64,${data.toString('base64')}`
 }
@@ -764,6 +804,14 @@ function missingFileResult(requestedPath: unknown, error: unknown) {
   }
 }
 
+function errorMessage<T>(error: T): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function errorCode<T>(error: T): string | undefined {
+  return error instanceof Object && 'code' in error && error.code ? String(error.code) : undefined
+}
+
 export {
   assertExistingPathForOpen,
   composerImageBufferFromIpc,
@@ -771,6 +819,8 @@ export {
   DEFAULT_FETCH_TIMEOUT_MS,
   enableBasicPasswordStoreEncryption,
   encryptDesktopSecret,
+  errorCode,
+  errorMessage,
   homeRelativeAttachmentCandidates,
   isMissingFileError,
   missingFileResult,
@@ -785,6 +835,7 @@ export {
   SAFE_STORAGE_ENCODING,
   SECRET_FILE_MODE,
   sensitiveFileBlockReason,
+  sensitiveHermesHomes,
   setSensitiveHermesHome,
   tightenSecretFileMode,
   writeSecretFileAtomic

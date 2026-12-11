@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -30,9 +31,9 @@ describe('browser image paste size', () => {
   it('stages an image over the old 16 MiB limit without a deadline', async () => {
     seedWebappSession('served-token')
 
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ path: '/srv/hermes/cache/images/upload.png' }), { status: 200 })
-    )
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response(JSON.stringify({ path: '/srv/hermes/cache/images/upload.png' }), { status: 200 }))
 
     vi.stubGlobal('fetch', fetchMock)
     expect(installBrowserDesktopBridge()).toBe(true)
@@ -90,7 +91,7 @@ describe('browser file stage size', () => {
 
     const requests = uploads()
     expect(requests).toHaveLength(1)
-    expect((requests[0]?.[1]?.body as FormData).get('file')).toMatchObject({ name: file.name, size: file.size })
+    expect((requests[0]![1]!.body as FormData).get('file')).toMatchObject({ name: file.name, size: file.size })
     expect($notifications.get()).toHaveLength(0)
   })
 })

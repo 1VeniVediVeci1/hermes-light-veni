@@ -1,19 +1,22 @@
 import { type MutableRefObject, useLayoutEffect, useMemo } from 'react'
 
 import { ambientOwnerConnectionId, sessionReadOwnerPin } from '@/api/client'
+import { graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
 import { transcriptRestScope } from '@/app/session/hooks/use-session-actions/provisional-transcript'
 import { ambientResumeConnectionId } from '@/app/session/hooks/use-session-actions/resume-owner'
 import {
   createPersistedDisplayTranscriptProvenance,
   hasPersistedDisplayTranscriptProvenance
 } from '@/app/session/hooks/use-session-actions/transcript-provenance'
-import { getLatestSessionMessages, type SessionInfo, type SessionMessagesResponse } from '@/hermes'
+import { getLatestSessionMessages, type SessionInfo } from '@/hermes'
 import { toChatMessages } from '@/lib/chat-messages'
 import { sessionListFingerprint } from '@/lib/session-signatures'
 import { $clarifyRequests } from '@/store/clarify'
 import { $connectionRequests } from '@/store/connection-request'
 import { gatewayActivationEpoch, pendingSessionReplay } from '@/store/gateway'
 import { $changeEventsAvailable } from '@/store/live-sync'
+import { $portalProjectSessions } from '@/store/portal-projects'
+import { $projectTree, allProjectTreeSessions } from '@/store/project-tree'
 import { hasBlockingPromptRequest } from '@/store/prompts'
 import {
   $activeSessionId,
@@ -30,14 +33,15 @@ import {
   $sessionStates,
   $sessionTiles,
   $workingSessionIds,
-  knownOwnerForSession
+  knownOwnerForSession,
+  runtimeSessionOwner
 } from '@/store/session-states'
+import { createTranscriptTailRefresh } from '@/store/transcript-tail'
 
 import type { ClientSessionState } from '../../types'
 
 import {
-  emptyPageOverPopulatedTranscript,
-  mergeRefreshedTranscript,
+  preserveLocalTranscriptRows,
   refreshedTranscriptSignature,
   runtimeOwnsLiveTranscript
 } from './transcript-reconcile'
@@ -53,7 +57,18 @@ type UpdateSessionState = (
 ) => ClientSessionState
 
 function listedRows() {
-  return [...$sessions.get(), ...$cronSessions.get(), ...$messagingSessions.get()]
+  // Prefer the main source slices when they also hold a project row. Project
+  // caches cover older chats past the Recents window in either layout.
+  return [
+    ...$sessions.get(),
+    ...$cronSessions.get(),
+    ...$messagingSessions.get(),
+    ...Object.values($portalProjectSessions.get()).flatMap(entry => [
+      ...(entry.sessions ?? []),
+      ...(entry.shelfSessions ?? [])
+    ]),
+    ...allProjectTreeSessions()
+  ]
 }
 
 function listedTarget(storedId: string, rows: readonly SessionInfo[]) {
@@ -61,23 +76,25 @@ function listedTarget(storedId: string, rows: readonly SessionInfo[]) {
   // handoff, and a matching lineage alias alone is not a durable id match.
   const matches = rows.filter(row => row.id === storedId)
   const row = matches[0]
+  const ambientConnectionId = ambientResumeConnectionId()
+  const ambientOwner = ambientConnectionId || ambientOwnerConnectionId() || ''
+  const connectionFor = (candidate: SessionInfo) => candidate.connection_id?.trim() || ambientOwner
   if (
-    !row ||
-    !row.profile ||
-    matches.some(other => other.connection_id !== row.connection_id || other.profile !== row.profile)
+    !row?.profile ||
+    matches.some(other => connectionFor(other) !== connectionFor(row) || other.profile !== row.profile)
   ) {
     return undefined
   }
 
   // Use the same REST scope as switching from the sidebar, including an
   // explicit source for a tagged row or an untagged remote list.
-  const scope = transcriptRestScope(sessionOwnerRouteFromRow(row), row, ambientResumeConnectionId())
+  const scope = transcriptRestScope(sessionOwnerRouteFromRow(row), row, ambientConnectionId)
   const provenance = createPersistedDisplayTranscriptProvenance({
     storedSessionId: storedId,
     lineageRootId: row._lineage_root_id ?? null,
     scope
   })
-  const connectionId = provenance.connectionId || ambientOwnerConnectionId() || ''
+  const connectionId = connectionFor(row)
   const ownerPin = sessionReadOwnerPin(storedId, scope)
   if (ownerPin.connectionId && ownerPin.connectionId !== connectionId) {
     // A conflicting remembered owner must not redirect an untagged list read.
@@ -111,24 +128,36 @@ function canRefresh(row: SessionInfo, runtimeId: string, state: ClientSessionSta
   )
 }
 
+function ownerMatches(runtimeId: string, target: NonNullable<ReturnType<typeof listedTarget>>): boolean {
+  return [runtimeSessionOwner(runtimeId), knownOwnerForSession(runtimeId)].every(
+    owner =>
+      !isSessionOwnerRoute(owner) ||
+      (owner.connectionId === target.connectionId &&
+        (owner.targetProfile || owner.profile) === target.provenance.profile)
+  )
+}
+
 function createWarmTranscriptReconciler(cache: WarmTranscriptCache, updateSessionState: UpdateSessionState) {
   const { runtimeIdByStoredSessionIdRef, sessionStateByRuntimeIdRef } = cache
-  const observed = new Map<string, { runtimeId: string; connectionId: string; profile: string; fingerprint: string }>()
+  const observed = new Map<
+    string,
+    { runtimeId: string; connectionId: string; profile: string; lineageRootId: string | null; fingerprint: string }
+  >()
   const signatures = new WeakMap<ClientSessionState['messages'], string>()
   let generation = 0
-  let pending: number | undefined
+  let refreshVersion = 0
+  let pending = false
   let draining = false
 
   const isBound = (storedId: string, runtimeId: string) =>
     runtimeIdByStoredSessionIdRef.current.get(storedId) === runtimeId
 
-  const rememberRows = () => {
+  const rememberRows = (rows = listedRows()) => {
     for (const [storedId, seen] of observed) {
       if (!isBound(storedId, seen.runtimeId) || !sessionStateByRuntimeIdRef.current.has(seen.runtimeId)) {
         observed.delete(storedId)
       }
     }
-    const rows = listedRows()
     for (const [runtimeId, state] of sessionStateByRuntimeIdRef.current) {
       const storedId = state.storedSessionId
       if (!storedId || !isBound(storedId, runtimeId) || observed.has(storedId)) {
@@ -140,6 +169,7 @@ function createWarmTranscriptReconciler(cache: WarmTranscriptCache, updateSessio
           runtimeId,
           connectionId: target.connectionId,
           profile: target.provenance.profile,
+          lineageRootId: target.provenance.lineageRootId,
           fingerprint: target.fingerprint
         })
       }
@@ -160,6 +190,7 @@ function createWarmTranscriptReconciler(cache: WarmTranscriptCache, updateSessio
         !target ||
         target.connectionId !== seen.connectionId ||
         target.provenance.profile !== seen.profile ||
+        target.provenance.lineageRootId !== seen.lineageRootId ||
         target.fingerprint === seen.fingerprint
       ) {
         continue
@@ -174,12 +205,7 @@ function createWarmTranscriptReconciler(cache: WarmTranscriptCache, updateSessio
       ) {
         continue
       }
-      const knownOwner = knownOwnerForSession(runtimeId, rows)
-      if (
-        isSessionOwnerRoute(knownOwner) &&
-        (knownOwner.connectionId !== target.connectionId ||
-          (knownOwner.targetProfile || knownOwner.profile) !== target.provenance.profile)
-      ) {
+      if (!ownerMatches(runtimeId, target)) {
         continue
       }
       if (state.transcriptProvenance && !hasPersistedDisplayTranscriptProvenance(state, target.provenance)) {
@@ -201,7 +227,8 @@ function createWarmTranscriptReconciler(cache: WarmTranscriptCache, updateSessio
           visited ||
           !isBound(storedId, runtimeId) ||
           sessionStateByRuntimeIdRef.current.get(runtimeId) !== state ||
-          !canRefresh(target.row, runtimeId, state)
+          !canRefresh(target.row, runtimeId, state) ||
+          !ownerMatches(runtimeId, target)
         ) {
           return false
         }
@@ -214,76 +241,110 @@ function createWarmTranscriptReconciler(cache: WarmTranscriptCache, updateSessio
         )
       }
 
-      const acceptPage = (page: SessionMessagesResponse) =>
-        page.session_id === storedId &&
-        (!page.profile || page.profile === target.provenance.profile) &&
-        !emptyPageOverPopulatedTranscript(page.messages, state, storedId) &&
-        ownsRead()
-
+      const tailRefresh = createTranscriptTailRefresh()
       try {
-        // The REST helper also records the backfill cursor. A discarded read
-        // must not overwrite that metadata for a newly activated transcript.
         const page = await getLatestSessionMessages(storedId, target.scope, {
           passive: true,
-          shouldRecordTail: acceptPage
+          tailCapture: tailRefresh.sink
         }).catch(() => undefined)
-        if (!page || !acceptPage(page)) {
-          // Keep the old fingerprint so the next event can retry.
+        if (
+          !page ||
+          page.session_id !== storedId ||
+          (page.profile && page.profile !== target.provenance.profile) ||
+          !ownsRead()
+        ) {
+          // Keep the old fingerprint so the next list refresh can retry.
           continue
         }
         const signature = refreshedTranscriptSignature(page.messages, state, storedId)
         if (signature === undefined) {
           continue
         }
-        if (signatures.get(state.messages) !== signature) {
-          const messages = mergeRefreshedTranscript(
-            toChatMessages(page.messages),
-            state.messages,
-            Boolean(state.transcriptProvenance)
-          )
+        if (signatures.get(state.messages) === signature) {
+          tailRefresh.seedIfMissing()
+        } else {
+          const tail = toChatMessages(page.messages)
+          const grafted = state.transcriptProvenance ? graftRefreshedTailOntoBackfill(tail, state.messages) : tail
           const next = updateSessionState(runtimeId, current => ({
             ...current,
-            messages,
+            messages: preserveLocalTranscriptRows(grafted, current.messages),
             transcriptProvenance: target.provenance
           }))
+          tailRefresh.commit(state.messages, grafted)
           signatures.set(next.messages, signature)
         }
         seen.fingerprint = target.fingerprint
       } finally {
+        tailRefresh.cancel()
         unlistenSelected()
         unlistenActive()
       }
     }
   }
 
+  // List publications can overlap; transcript reads never do. A concurrent
+  // publish queues a pass, while ownsRead checks whether this specific row moved.
+  async function refreshRows() {
+    refreshVersion += 1
+    pending = true
+    if (draining) {
+      return
+    }
+    draining = true
+    try {
+      while (pending) {
+        pending = false
+        await reconcile(generation)
+      }
+    } finally {
+      draining = false
+    }
+  }
+
   return {
     rememberRows,
-    cancel() {
-      generation += 1
-      pending = undefined
-    },
-    // List refreshes can overlap; transcript reads never do. Keep only the
-    // latest ready pass and discard any older in-flight transcript result.
-    async afterListRefresh(refresh: () => Promise<unknown>) {
-      rememberRows()
-      const request = ++generation
-      await refresh()
-      if (request !== generation) {
-        return
-      }
-      pending = request
-      if (draining) {
-        return
-      }
-      draining = true
-      try {
-        while (pending !== undefined) {
-          const next = pending
-          pending = undefined
-          await reconcile(next)
+    listenToRows() {
+      let previousRows = listedRows()
+      let queued = false
+      let stopped = false
+      const onRowsChanged = () => {
+        if (queued) {
+          return
         }
-      } finally {
-        draining = false
+        queued = true
+        queueMicrotask(() => {
+          if (stopped) {
+            return
+          }
+          queued = false
+          // A newly cached runtime may not have been observed yet. Compare
+          // against the pre-publication row, not the just-refreshed baseline.
+          rememberRows(previousRows)
+          previousRows = listedRows()
+          rememberRows(previousRows)
+          void refreshRows()
+        })
+      }
+      // Both full list reads and v1.0.1's targeted changes publish here.
+      const unlisten = [$sessions, $cronSessions, $messagingSessions, $portalProjectSessions, $projectTree].map(store =>
+        store.listen(onRowsChanged)
+      )
+      return () => {
+        stopped = true
+        generation += 1
+        pending = false
+        unlisten.forEach(dispose => dispose())
+      }
+    },
+    async afterListRefresh(refresh: () => Promise<unknown> | unknown) {
+      rememberRows()
+      const request = generation
+      const version = refreshVersion
+      await refresh()
+      // A no-change list read may not publish any rows. Retry an unaccepted
+      // transcript on this pass without duplicating a scan the stores triggered.
+      if (request === generation && version === refreshVersion) {
+        await refreshRows()
       }
     },
     hasInactiveRows() {
@@ -326,7 +387,10 @@ export function useWarmTranscriptRefresh({
         : undefined,
     [runtimeIdByStoredSessionIdRef, sessionStateByRuntimeIdRef, updateSessionState]
   )
-  useLayoutEffect(() => () => reconciler?.cancel(), [connectionId, enabled, profile, reconciler])
+  useLayoutEffect(
+    () => (enabled ? reconciler?.listenToRows() : undefined),
+    [connectionId, enabled, profile, reconciler]
+  )
   useLayoutEffect(() => {
     if (enabled) {
       reconciler?.rememberRows()

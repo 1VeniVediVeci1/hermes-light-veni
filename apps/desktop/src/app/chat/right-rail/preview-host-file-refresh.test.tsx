@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
 import type { HermesApiRequest, HermesConnection } from '@/global'
+import { BrowserApiError } from '@/lib/browser-transport'
 import { noteHostFilesChanged } from '@/store/host-files'
 import { $connection, setBusy } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
@@ -27,6 +28,7 @@ const remote = { connectionId: 'gateway-a', mode: 'remote', profile: 'default' }
 let disk: Record<string, string>
 let reads: string[]
 let gate: null | Promise<void>
+let readError: BrowserApiError | null
 
 const textTarget = (path: string) => ({
   kind: 'file' as const,
@@ -43,6 +45,7 @@ beforeEach(() => {
   disk = {}
   reads = []
   gate = null
+  readError = null
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
     window.setTimeout(() => callback(Date.now()), 0)
   )
@@ -58,6 +61,9 @@ beforeEach(() => {
 
       reads.push(file)
       await gate
+      if (readError) {
+        throw readError
+      }
 
       if (url.pathname === '/api/fs/read-text') {
         return { binary: false, path: file, text: disk[file], truncated: false }
@@ -169,6 +175,24 @@ it('re-reads under an open edit without touching the draft', async () => {
   } finally {
     Object.defineProperties(Range.prototype, rangeDescriptors)
   }
+})
+
+it('keeps the last read on transport or session errors and shows confirmed file removal', async () => {
+  const path = '/workspace/note.txt'
+  disk[path] = 'last available text'
+  render(<LocalFilePreview reloadKey={0} target={textTarget(path)} />)
+  await screen.findByText('last available text')
+
+  for (const [status, detail] of [[503, 'SSH workspace is unavailable'], [404, 'Session not found']] as const) {
+    readError = new BrowserApiError(status, JSON.stringify({ detail }))
+    await act(async () => { noteHostFilesChanged() })
+    expect(screen.getByText('last available text')).toBeTruthy()
+  }
+
+  readError = new BrowserApiError(404, JSON.stringify({ detail: 'File not found' }))
+  await act(async () => { noteHostFilesChanged() })
+  expect(screen.queryByText('last available text')).toBeNull()
+  expect(screen.getByText(/file no longer exists/i)).toBeTruthy()
 })
 
 it('re-reads a remote HTML preview instead of re-rendering the bytes it opened with', async () => {

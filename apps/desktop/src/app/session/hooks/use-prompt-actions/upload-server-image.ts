@@ -4,22 +4,33 @@ import type { ComposerAttachment } from '@/store/composer'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
 
-import type { SubmissionDestination } from './submission-destination'
+import { connectionAuthorityKey, type SubmissionDestination } from './submission-destination'
 
 interface HttpUploadRoute {
-  connectionId: string
+  connectionId?: string
   profile: null | string | undefined
 }
 
 /** Connection/profile of the destination session. Resolve before any read yields. */
 function httpUploadRoute(destination: SubmissionDestination): HttpUploadRoute {
   const owner = destination.owner
-  const connectionId = typeof owner === 'object' && owner ? owner.connectionId : $connection.get()?.connectionId
+  const route = typeof owner === 'object' && owner ? owner : null
+  const rawConnectionId = route ? route.connectionId : destination.source.connectionId
+  const mode = route?.mode ?? destination.connectionMode
+  const connectionId = rawConnectionId || (mode === 'remote' ? undefined : 'local')
 
-  const profile =
-    typeof owner === 'object' && owner ? owner.targetProfile || owner.profile : owner || $activeGatewayProfile.get()
+  const profile = route ? route.targetProfile || route.profile :
+    (typeof owner === 'string' ? owner : undefined) || destination.source.profile || $activeGatewayProfile.get()
 
-  return { connectionId: connectionId ?? 'local', profile }
+  assertUploadRoute(destination, connectionId)
+  return { connectionId, profile }
+}
+
+/** Unnamed remote primaries cannot be pinned by registry id. Recheck after a native file read. */
+function assertUploadRoute(destination: SubmissionDestination, connectionId: string | undefined) {
+  if (connectionId === undefined && connectionAuthorityKey($connection.get()) !== destination.connectionAuthority) {
+    throw new Error('Submission destination changed; retry from the original session')
+  }
 }
 
 function postChatImage(route: HttpUploadRoute, dataUrl: string, label: string) {
@@ -52,6 +63,7 @@ export async function uploadRemoteImageOverHttp(
     throw new Error(`Could not read ${label}`)
   }
 
+  assertUploadRoute(destination, route.connectionId)
   return (await postChatImage(route, dataUrl, label)).path
 }
 
@@ -92,11 +104,12 @@ export async function uploadServerOwnedImage(
     ? attachment.previewUrl
     : await window.hermesDesktop?.readFileDataUrl(path)
 
-  if (!dataUrl) {
+  if (typeof dataUrl !== 'string' || !dataUrl) {
     throw new Error(`Could not read ${label}`)
   }
 
-  const result = await postChatImage(route, dataUrl as string, label)
+  assertUploadRoute(destination, route.connectionId)
+  const result = await postChatImage(route, dataUrl, label)
 
   return {
     ...attachment,

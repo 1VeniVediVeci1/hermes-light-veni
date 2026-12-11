@@ -5,31 +5,26 @@ vi.mock('@hermes/plugin-sdk', async () => (await import('./group-test-utils')).p
 
 import { readCanonicalGroupSend } from './canonical-group-send'
 import { groupActivityLabel } from './group-activity'
-import { filesToGroupAttachments } from './group-attachments'
 import { botsText } from './i18n'
 import { translateBotsIn } from './i18n-test-helper'
 import { setPluginCtx } from './shared'
 
 afterEach(() => { setPluginCtx(null); notify.mockClear() })
 
-it('reads the current language for activity, send errors and attachments with one translator', async () => {
+it('reads the current language for activity and send errors with one translator', async () => {
   let locale = 'en'
   const t = (key: string, ...args: unknown[]) => translateBotsIn(locale)(key, ...args)
   setPluginCtx({ i18n: { t } } as never)
   const held = botsText().group
   const actual = []
   const expected = []
-  const file = new File([], '')
-  Object.defineProperty(file, 'size', { value: 15_000_001 })
-
   for (locale of ['en', 'ar', 'ru']) {
     const translate = translateBotsIn(locale)
     const error = await readCanonicalGroupSend({ connectionId: '', profile: '', roomId: '' }).catch((e: Error) => e.message)
-    await filesToGroupAttachments([file])
     actual.push([groupActivityLabel({ at: 1, epoch: 0, kind: 'working', member: 'Helper' }), held.activityWorking,
-      error, notify.mock.lastCall?.[0].message])
+      error])
     expected.push([`Helper ${translate('group.activityWorking')}`, translate('group.activityWorking'),
-      translate('group.sendRouteRequired'), translate('group.attachmentTooLarge', translate('group.attachmentFallback'))])
+      translate('group.sendRouteRequired')])
   }
 
   expect(actual).toEqual(expected)

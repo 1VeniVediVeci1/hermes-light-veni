@@ -5,15 +5,16 @@ import { $workspaceChangeTick } from './workspace-events'
 
 /**
  * Ticks when files on the gateway host may have changed under a view that read
- * them once. A remote gateway (and the browser build) has no file watch on the
- * host's disk, so views showing a host file's contents re-read on this tick:
+ * them once. This complements file watches (browser panes can poll a gateway
+ * that supports `/api/fs/stat`; inline previews and older gateways do not).
+ * Views showing a host file's contents re-read on this tick:
  * when the same file is opened again, when the agent changed files, and when
  * this window comes back from elsewhere (the file may have been edited on the
  * host meanwhile). Re-reads keep what is on screen until the new bytes land
  * and change nothing when the file did not change.
  *
- * A re-read transfers the whole file (no cheap version probe exists), so this
- * ticks per edge, not per step of agent work.
+ * A re-read can transfer the whole file, so this ticks per edge, not per step
+ * of agent work.
  */
 export const $hostFilesEpoch = atom(0)
 
@@ -21,9 +22,9 @@ export function noteHostFilesChanged(): void {
   $hostFilesEpoch.set($hostFilesEpoch.get() + 1)
 }
 
-// A file-mutating tool finished. Inside the active session's turn, wait for it
-// to settle: its files are often mid-rewrite, and a large preview would be
-// re-downloaded after every tool. Tools of a background session tick directly.
+// A file-mutating tool finished. While the selected session is busy, wait for
+// it to settle so previews aren't re-downloaded after each tool. If it is idle,
+// a tool in another session can refresh the preview right away.
 $workspaceChangeTick.listen(() => {
   if (!$busy.get()) {
     noteHostFilesChanged()

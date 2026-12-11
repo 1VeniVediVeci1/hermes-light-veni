@@ -14,13 +14,22 @@ import shlex
 import time
 import uuid
 from approval import context as _ctx
+from approval.detection import parser_budget as _parser_budget
 from approval.detection.ansi_c import expand_ansi_c_quotes
 from utils import unlink_files_older_than
+from approval.detection.deny_projection import _deny_projection_variants
 from approval.detection.patterns import (
-    _FALLBACK_MATCH_SUFFIX, _MALFORMED_EXEC_DESCRIPTION, _PARSER_LIMIT_DESCRIPTION, _deny_command_variants,
+    _FALLBACK_MATCH_SUFFIX, _MALFORMED_EXEC_DESCRIPTION, _PARSER_LIMIT_DESCRIPTION, _command_detection_variants,
     detect_hardline_command)
+from hermes_cli.config_read_errors import FailedConfigRead
 
 logger = logging.getLogger("approval.gate")
+
+_POLICY_UNVERIFIED_DESCRIPTION = "approvals.deny rules could not be read (config.yaml is unreadable or invalid)"
+
+# Splits an approvals.hardline_allow glob into its literal pieces (``*shutdown*`` -> ``shutdown``).
+_GLOB_META_RE = re.compile(r"\[[^\]]*\]|[*?]")
+_ALNUM_RE = re.compile(r"[0-9a-z]", re.IGNORECASE)
 
 
 def _match_user_deny_rule(command: str) -> str | None:
@@ -29,60 +38,105 @@ def _match_user_deny_rule(command: str) -> str | None:
     BEFORE the yolo / mode=off bypass ("never let the agent run this, even under
     yolo"). Case-insensitive, run over the same normalized/deobfuscated variants
     the dangerous-pattern detector uses so quoting tricks (``r\\m``,
-    ``git st""atus``) can't sidestep a rule."""
+    ``git st""atus``) can't sidestep a rule. Rules that may exist but could not be
+    read block every command (:func:`approval.context._get_approval_config`)."""
+    approvals = _ctx._get_approval_config()
+    if isinstance(approvals, FailedConfigRead):
+        return _POLICY_UNVERIFIED_DESCRIPTION
     try:
-        deny_patterns = _ctx._get_approval_config().get("deny") or []
+        deny_patterns = approvals.get("deny") or []
     except Exception:
-        return None
+        return _POLICY_UNVERIFIED_DESCRIPTION
     globs = [p.strip() for p in deny_patterns if isinstance(p, str) and p.strip()]
     if not globs:
         return None
-    for command_variant in _deny_command_variants(command):
-        candidate = command_variant.lower().strip()
-        for pattern in globs:
-            if fnmatch.fnmatchcase(candidate, pattern.lower()):
-                return pattern
-    return None
-
-
-def _match_hardline_allow_rule(command: str) -> str | None:
-    """Return the matching ``approvals.hardline_allow`` glob, or None.
-
-    The operator's opt-out from a hardline CLASS on a machine they own (``shutdown`` on a
-    desktop the agent is expected to reboot, for example). Matched over the same
-    normalized/deobfuscated variants as ``approvals.deny``, so quoting tricks cannot sidestep
-    it either. Only consulted once a hardline rule already matched, so a broad glob cannot
-    quietly allow unrelated commands."""
+    # Two reads of the command: the floors' detection variants (the walk the hardline scan runs under an
+    # equal budget) and the deny projections. Each gets its own budget: sharing one left the projections
+    # only what the first read had not spent, refusing benign commands the hardline scan reads in full.
+    # Code a read did not inspect (eval nested past the limit, a spent budget) refuses, not "no rule matched".
+    capped: list[str] = []
+    walks = (lambda: _command_detection_variants(command, floors=True, capped=capped),
+             lambda: _deny_projection_variants(command, capped))
     try:
-        allow_patterns = _ctx._get_approval_config().get("hardline_allow") or []
+        for walk in walks:
+            with _parser_budget.parser_budget(command):
+                for command_variant in walk():
+                    candidate = command_variant.lower().strip()
+                    for pattern in globs:
+                        if fnmatch.fnmatchcase(candidate, pattern.lower()):
+                            return pattern
+    except (_parser_budget.ParserBudgetExceeded, RecursionError):
+        return _PARSER_LIMIT_DESCRIPTION
+    return _PARSER_LIMIT_DESCRIPTION if capped else None
+
+
+def _hardline_allow_globs() -> list[str]:
+    """The ``approvals.hardline_allow`` globs; an unreadable config exempts nothing."""
+    try:
+        patterns = _ctx._get_approval_config().get("hardline_allow") or []
     except Exception:
-        return None
-    globs = [p.strip() for p in allow_patterns if isinstance(p, str) and p.strip()]
-    if not globs:
-        return None
-    for command_variant in _deny_command_variants(command):
-        candidate = command_variant.lower().strip()
-        for pattern in globs:
-            if fnmatch.fnmatchcase(candidate, pattern.lower()):
-                return pattern
-    return None
+        return []
+    return [p.strip() for p in patterns if isinstance(p, str) and p.strip()]
+
+
+def _hardline_allow_covers(command: str, pattern: str) -> bool:
+    """True when *pattern* matches *command* and accounts for every hardline rule it trips.
+
+    The glob is matched over the same normalized/deobfuscated variants as ``approvals.deny``.
+    Coverage is checked by replacing the glob's literal pieces in the raw command with a no-op
+    word and rescanning: whatever still trips the floor was not what the operator exempted, so
+    ``shutdown now; rm -rf /`` or ``rm -rf / # shutdown`` stays blocked under ``*shutdown*``.
+    Pieces without a letter or digit (``/``, `` ``) are left in place rather than erased."""
+    lowered = pattern.lower()
+    capped: list[str] = []
+    try:
+        with _parser_budget.parser_budget(command):
+            matched = any(fnmatch.fnmatchcase(variant.lower().strip(), lowered)
+                          for variant in _command_detection_variants(command, floors=True, capped=capped))
+    except (_parser_budget.ParserBudgetExceeded, RecursionError):
+        return False
+    if not matched or capped:
+        return False
+    residual = command
+    for literal in _GLOB_META_RE.split(pattern):
+        if _ALNUM_RE.search(literal):
+            residual = re.sub(re.escape(literal), "true", residual, flags=re.IGNORECASE)
+    return not detect_hardline_command(residual)[0]
 
 
 def hardline_verdict(command: str) -> tuple:
-    """``detect_hardline_command`` minus the classes ``approvals.hardline_allow`` exempts.
+    """``detect_hardline_command`` minus what ``approvals.hardline_allow`` exempts.
 
-    Returns ``(blocked, description, allow_pattern)``. An exempted command returns
-    ``(False, description, pattern)`` so callers can still log what was let through and the
-    description stays available for a non-exempt block message."""
+    The operator's opt-out from a hardline class on a machine they own (``*shutdown*`` on a
+    desktop the agent is expected to reboot). Consulted only after a hardline rule matched.
+    Returns ``(blocked, description, allow_pattern)``; an exempted command returns
+    ``(False, description, pattern)`` so callers can log what was let through. An exempted
+    command still goes through the normal approval layer and ``approvals.deny``."""
     is_hardline, description = detect_hardline_command(command)
     if not is_hardline:
         return (False, description, None)
-    pattern = _match_hardline_allow_rule(command)
-    return (False, description, pattern) if pattern is not None else (True, description, None)
+    if description in {_PARSER_LIMIT_DESCRIPTION, _MALFORMED_EXEC_DESCRIPTION}:
+        return (True, description, None)
+    for pattern in _hardline_allow_globs():
+        if _hardline_allow_covers(command, pattern):
+            return (False, description, pattern)
+    return (True, description, None)
 
 
 def _user_deny_block_result(pattern: str) -> dict:
-    """Build the standard block result for an ``approvals.deny`` match."""
+    """Build the standard block result for an ``approvals.deny`` match, or for a command the deny
+    matcher could not finish reading (*pattern* is then the parser-limit description)."""
+    if pattern == _PARSER_LIMIT_DESCRIPTION:
+        return {"approved": False, "user_deny": True, "message": (
+            "BLOCKED: this command is too deeply nested or too large for the approvals.deny rules to be "
+            "checked against all of it, so it cannot be executed via the agent — not even with --yolo, /yolo, "
+            "or approvals.mode=off. Do NOT retry or rephrase it: run smaller, simpler commands.")}
+    if pattern == _POLICY_UNVERIFIED_DESCRIPTION:
+        return {"approved": False, "user_deny": True, "message": (
+            "BLOCKED: the user's approvals.deny rules could not be read because config.yaml is unreadable, "
+            "has a formatting error, or its approvals section is malformed, so no command can be checked against "
+            "them — not even with --yolo, /yolo, or approvals.mode=off. Do NOT retry: ask the user to repair "
+            "config.yaml (`hermes config check`).")}
     return {"approved": False, "user_deny": True, "message": (
         f"BLOCKED: this command matches the user-defined deny rule "
         f"'{pattern}' (approvals.deny in config.yaml). It cannot be "

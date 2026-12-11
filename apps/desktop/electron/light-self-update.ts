@@ -5,6 +5,7 @@ import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
+
 import { app, net } from 'electron'
 
 import type { UpdaterApplyResultWire, UpdaterStatusWire } from './updater'
@@ -55,10 +56,14 @@ export async function readLightDisplayVersion(): Promise<string | null> {
 
 async function readOwnTag(): Promise<string | null> {
   const stamp = await readFile(path.join(process.resourcesPath, 'light-release.json'), 'utf8').catch(error => {
-    if (error.code === 'ENOENT') return null
+    if (error.code === 'ENOENT') {
+      return null
+    }
     throw error
   })
-  if (stamp === null) return null
+  if (stamp === null) {
+    return null
+  }
   const info = JSON.parse(stamp.replace(/^\uFEFF/, ''))
   if (typeof info?.tag !== 'string' || !TAG.test(info.tag) || info.repo !== REPO || info.asset !== ASSET) {
     throw new Error('Invalid light-release.json')
@@ -80,11 +85,17 @@ async function assertPayload(dir: string): Promise<void> {
 
 async function assertArchive(zip: string, release: LightRelease): Promise<void> {
   const info = await lstat(zip)
-  if (!info.isFile() || info.size !== release.size) throw new Error('Portable asset size mismatch')
+  if (!info.isFile() || info.size !== release.size) {
+    throw new Error('Portable asset size mismatch')
+  }
   if (release.sha256) {
     const hash = createHash('sha256')
-    for await (const chunk of createReadStream(zip)) hash.update(chunk)
-    if (hash.digest('hex') !== release.sha256) throw new Error('Portable asset SHA-256 mismatch')
+    for await (const chunk of createReadStream(zip)) {
+      hash.update(chunk)
+    }
+    if (hash.digest('hex') !== release.sha256) {
+      throw new Error('Portable asset SHA-256 mismatch')
+    }
   }
 }
 
@@ -93,7 +104,9 @@ const PROGRESS_INTERVAL_MS = 350
 const SPEED_WINDOW_MS = 1_750
 
 async function downloadArchive(
-  zip: string, release: LightRelease, report: (progress: LightProgress) => void
+  zip: string,
+  release: LightRelease,
+  report: (progress: LightProgress) => void
 ): Promise<void> {
   const signal = AbortSignal.timeout(30 * 60_000)
   let bytes = 0
@@ -103,23 +116,31 @@ async function downloadArchive(
   const timer = setInterval(() => {
     const at = performance.now()
     samples.push({ at, bytes })
-    while (samples.length > 2 && samples[0].at < at - SPEED_WINDOW_MS) samples.shift()
+    while (samples.length > 2 && samples[0].at < at - SPEED_WINDOW_MS) {
+      samples.shift()
+    }
     const first = samples[0]
-    const percent = Math.floor(bytes / release.size * 100)
-    const bytesPerSecond = Math.round((bytes - first.bytes) * 1000 / (at - first.at))
-    if (previous.percent === percent && previous.bytesPerSecond === bytesPerSecond) return
+    const percent = Math.floor((bytes / release.size) * 100)
+    const bytesPerSecond = Math.round(((bytes - first.bytes) * 1000) / (at - first.at))
+    if (previous.percent === percent && previous.bytesPerSecond === bytesPerSecond) {
+      return
+    }
     previous = { stage: 'fetch', percent, bytesPerSecond }
     report(previous)
   }, PROGRESS_INTERVAL_MS)
   try {
     const response = await net.fetch(release.url, { headers: HEADERS, credentials: 'omit', cache: 'no-store', signal })
-    if (!response.ok || !response.body) throw new Error(`Portable asset download: HTTP ${response.status}`)
+    if (!response.ok || !response.body) {
+      throw new Error(`Portable asset download: HTTP ${response.status}`)
+    }
     await pipeline(
       response.body,
       async function* (source) {
         for await (const chunk of source) {
           bytes += chunk.byteLength
-          if (bytes > release.size) throw new Error('Portable asset exceeds announced size')
+          if (bytes > release.size) {
+            throw new Error('Portable asset exceeds announced size')
+          }
           yield chunk
         }
       },
@@ -132,18 +153,25 @@ async function downloadArchive(
 }
 
 async function stageRelease(
-  root: string, release: LightRelease, system32: string, log: (message: string) => void,
+  root: string,
+  release: LightRelease,
+  system32: string,
+  log: (message: string) => void,
   report: (progress: LightProgress) => void
 ) {
   const stage = path.join(root, release.tag)
   const partial = `${stage}.partial`
   try {
-    if (!(await lstat(stage)).isDirectory()) throw new Error('Invalid staging directory')
+    if (!(await lstat(stage)).isDirectory()) {
+      throw new Error('Invalid staging directory')
+    }
     await assertPayload(path.join(stage, 'payload'))
     await assertArchive(path.join(stage, ASSET), release)
     return stage
   } catch (error) {
-    if (error.code !== 'ENOENT') log(`[light-update] discarding invalid staging: ${error}`)
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      log(`[light-update] discarding invalid staging: ${error}`)
+    }
     await rm(stage, { recursive: true, force: true })
   }
 
@@ -157,7 +185,9 @@ async function stageRelease(
     await assertArchive(zip, release)
     await runFile(path.join(system32, 'tar.exe'), ['-xf', zip, '-C', payload], { windowsHide: true, timeout: 600_000 })
     const entries = await readdir(payload)
-    if (entries.length !== 1 || entries[0] !== 'HermesLight') throw new Error('Unexpected portable ZIP layout')
+    if (entries.length !== 1 || entries[0] !== 'HermesLight') {
+      throw new Error('Unexpected portable ZIP layout')
+    }
     await assertPayload(payload)
     // Only a verified, completely extracted directory is visible to the next launch.
     await rename(partial, stage)
@@ -302,19 +332,34 @@ interface StagedUpdate {
 export function lastSwapFailure(logText: string): string | undefined {
   const lines = logText.split(/\r?\n/)
   const attempt = lines.findLastIndex(line => / Waiting for \d+ /.test(line))
-  if (attempt < 0) return undefined
+  if (attempt < 0) {
+    return undefined
+  }
   for (const line of lines.slice(attempt + 1)) {
     const failure = / (?:Administrator update|Update) failed: (.+)$/.exec(line)
-    if (failure) return failure[1].slice(0, 300)
+    if (failure) {
+      return failure[1].slice(0, 300)
+    }
   }
   return undefined
 }
 
 const RECHECK_MS = 6 * 60 * 60 * 1000
 
-export function createLightSelfUpdater({ light, primary, isQuitting, quitForHandoff, onStatus, log }: LightUpdateOptions) {
-  if (process.platform !== 'win32' || !app.isPackaged || !light || !primary) return null
-  if (process.env.HERMES_LIGHT_DISABLE_UPDATES === '1') return null
+export function createLightSelfUpdater({
+  light,
+  primary,
+  isQuitting,
+  quitForHandoff,
+  onStatus,
+  log
+}: LightUpdateOptions) {
+  if (process.platform !== 'win32' || !app.isPackaged || !light || !primary) {
+    return null
+  }
+  if (process.env.HERMES_LIGHT_DISABLE_UPDATES === '1') {
+    return null
+  }
 
   let pending: LightRelease | null = null
   let checking: Promise<void> | null = null
@@ -330,9 +375,13 @@ export function createLightSelfUpdater({ light, primary, isQuitting, quitForHand
       }
       return
     }
-    if (isQuitting()) return
+    if (isQuitting()) {
+      return
+    }
     const release = await findNewRelease(pending?.tag ?? ownTag)
-    if (applying || isQuitting()) return
+    if (applying || isQuitting()) {
+      return
+    }
     if (!release) {
       status = { ...status, fetchedAt: Date.now() }
       return
@@ -341,7 +390,9 @@ export function createLightSelfUpdater({ light, primary, isQuitting, quitForHand
     // Check metadata only. The previous swap's local diagnostic is cheap to
     // read, but ZIP validation, extraction and cleanup wait for confirmation.
     const message = await readPreviousSwapFailure(release.tag)
-    if (applying || isQuitting()) return
+    if (applying || isQuitting()) {
+      return
+    }
     pending = release
     publish({ supported: true, updateAvailable: true, latestTag: release.tag, message, fetchedAt: Date.now() })
   }
@@ -350,7 +401,9 @@ export function createLightSelfUpdater({ light, primary, isQuitting, quitForHand
     if (force && !applying && !isQuitting()) {
       checking ??= refresh()
         .catch(error => log(`[light-update] ${error}`))
-        .finally(() => { checking = null })
+        .finally(() => {
+          checking = null
+        })
       await checking
     }
     return status
@@ -358,10 +411,14 @@ export function createLightSelfUpdater({ light, primary, isQuitting, quitForHand
 
   let started = false
   function start(): void {
-    if (started) return
+    if (started) {
+      return
+    }
     started = true
     const tick = () => {
-      if (!checking) void check({ force: true })
+      if (!checking) {
+        void check({ force: true })
+      }
     }
     setTimeout(() => {
       tick()
@@ -375,18 +432,27 @@ export function createLightSelfUpdater({ light, primary, isQuitting, quitForHand
   }
 
   async function apply(expectedTag?: string): Promise<UpdaterApplyResultWire> {
-    if (applying || isQuitting()) return { ok: false, error: 'update-in-flight' }
-    if (!pending) return { ok: true, updateAvailable: false }
-    if (expectedTag !== undefined && expectedTag !== pending.tag) return { ok: false, error: 'offer-changed' }
+    if (applying || isQuitting()) {
+      return { ok: false, error: 'update-in-flight' }
+    }
+    if (!pending) {
+      return { ok: true, updateAvailable: false }
+    }
+    if (expectedTag !== undefined && expectedTag !== pending.tag) {
+      return { ok: false, error: 'offer-changed' }
+    }
     applying = true
     const report = (lightProgress: LightProgress) => publish({ lightProgress, message: undefined })
     try {
       report({ stage: 'prepare' })
       const candidate = await prepareUpdate(pending, log, report)
-      await pruneOlderStages(path.dirname(candidate.stage), candidate.tag, log)
-        .catch(error => log(`[light-update] ${error}`))
+      await pruneOlderStages(path.dirname(candidate.stage), candidate.tag, log).catch(error =>
+        log(`[light-update] ${error}`)
+      )
       report({ stage: 'restart' })
-      if (!await launchSwap(candidate, isQuitting)) return { ok: false, error: 'app-quitting' }
+      if (!(await launchSwap(candidate, isQuitting))) {
+        return { ok: false, error: 'app-quitting' }
+      }
       quitForHandoff()
       return { ok: true, handedOff: true }
     } catch (error) {
@@ -409,7 +475,9 @@ async function findNewRelease(ownTag: string): Promise<LightRelease | null> {
     cache: 'no-store',
     signal: AbortSignal.timeout(15_000)
   })
-  if (!response.ok) throw new Error(`Latest release check: HTTP ${response.status}`)
+  if (!response.ok) {
+    throw new Error(`Latest release check: HTTP ${response.status}`)
+  }
   return selectLightRelease(await response.json(), ownTag)
 }
 
@@ -419,27 +487,38 @@ async function updateCacheRoot(): Promise<string> {
 
 async function readPreviousSwapFailure(tag: string): Promise<string | undefined> {
   const root = await updateCacheRoot().catch(() => null)
-  if (!root) return undefined
+  if (!root) {
+    return undefined
+  }
   const stage = path.join(root, tag)
-  if (!(await lstat(root).catch(() => null))?.isDirectory() ||
-      !(await lstat(stage).catch(() => null))?.isDirectory()) return undefined
+  if (!(await lstat(root).catch(() => null))?.isDirectory() || !(await lstat(stage).catch(() => null))?.isDirectory()) {
+    return undefined
+  }
   const swapLog = await readFile(path.join(stage, 'swap.log'), 'utf8').catch(() => '')
   return lastSwapFailure(swapLog)
 }
 
 async function prepareUpdate(
-  release: LightRelease, log: LightUpdateOptions['log'], report: (progress: LightProgress) => void
+  release: LightRelease,
+  log: LightUpdateOptions['log'],
+  report: (progress: LightProgress) => void
 ): Promise<StagedUpdate> {
   const installDir = await realpath(path.dirname(process.execPath))
   const root = await updateCacheRoot()
   const userData = await realpath(app.getPath('userData'))
-  if (installDir === path.parse(installDir).root || isWithin(installDir, root) ||
-      isWithin(root, installDir) || isWithin(installDir, userData)) {
+  if (
+    installDir === path.parse(installDir).root ||
+    isWithin(installDir, root) ||
+    isWithin(root, installDir) ||
+    isWithin(installDir, userData)
+  ) {
     throw new Error('Portable install must be a separate directory from the update cache and user data')
   }
-  const system32 = path.join(process.env.SystemRoot, 'System32')
+  const system32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32')
   await mkdir(root, { recursive: true })
-  if (!(await lstat(root)).isDirectory()) throw new Error('Invalid update cache directory')
+  if (!(await lstat(root)).isDirectory()) {
+    throw new Error('Invalid update cache directory')
+  }
   const stage = await stageRelease(root, release, system32, log, report)
   return { tag: release.tag, stage, installDir, system32 }
 }
@@ -448,20 +527,28 @@ async function pruneOlderStages(root: string, tag: string, log: LightUpdateOptio
   for (const entry of await readdir(root, { withFileTypes: true })) {
     const stagedTag = STAGE_NAME.exec(entry.name)?.[1]
     if (entry.isDirectory() && stagedTag && stagedTag < tag) {
-      await rm(path.join(root, entry.name), { recursive: true, force: true }).catch(error => log(`[light-update] ${error}`))
+      await rm(path.join(root, entry.name), { recursive: true, force: true }).catch(error =>
+        log(`[light-update] ${error}`)
+      )
     }
   }
 }
 
-async function launchSwap({ stage, installDir, system32, tag }: StagedUpdate, isQuitting: () => boolean): Promise<boolean> {
+async function launchSwap(
+  { stage, installDir, system32, tag }: StagedUpdate,
+  isQuitting: () => boolean
+): Promise<boolean> {
   const script = path.join(stage, 'swap.ps1')
   await writeFile(script, SWAP_SCRIPT)
-  if (isQuitting()) return false
+  if (isQuitting()) {
+    return false
+  }
   // A detached powershell.exe has no console and exits 0 without running the script, while a
   // non-detached child dies with Electron's job object. `start` gives it a fresh console outside
   // that job. Paths travel in the environment so cmd never parses them (only the stage path does).
   const powershell = path.join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-  const command = `start "" /min "${powershell}" -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden ` +
+  const command =
+    `start "" /min "${powershell}" -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden ` +
     `-ExecutionPolicy Bypass -File "${script}"`
   const child = spawn(path.join(system32, 'cmd.exe'), ['/d', '/s', '/c', `"${command}"`], {
     cwd: stage,

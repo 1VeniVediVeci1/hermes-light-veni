@@ -12,26 +12,39 @@ export function lightUpdatePhase(stage: 'prepare' | 'fetch' | 'restart'): string
 }
 
 export function showLightUpdateOffer(status: DesktopUpdateStatus, tag: string, apply: () => void): void {
-  if (tag === dismissedTag) return
+  if (tag === dismissedTag) {
+    return
+  }
   const progress = status.lightProgress
   const failed = Boolean(status.message)
   const version = translateNow('shell.statusbar.releaseAvailable', tag)
   notify({
-    action: progress ? undefined : {
-      keepOpen: true,
-      label: failed ? translateNow('common.retry') : translateNow('notifications.lightDownloadAndUpdate'),
-      onClick: apply
-    },
+    action: progress
+      ? undefined
+      : {
+          keepOpen: true,
+          label: failed ? translateNow('common.retry') : translateNow('notifications.lightDownloadAndUpdate'),
+          onClick: apply
+        },
     durationMs: 0,
     icon: failed ? undefined : 'gift',
     id: TOAST_ID,
     kind: failed ? 'error' : 'info',
     message: status.message ? `${version} ${translateNow('notifications.lightUpdateFailed', status.message)}` : version,
-    meta: progress?.stage === 'fetch' ? `${progress.percent}% · ${(progress.bytesPerSecond / 1_000_000).toFixed(1)} MB/s` : undefined,
-    onDismiss: () => { dismissedTag = tag },
+    meta:
+      progress?.stage === 'fetch'
+        ? `${progress.percent}% · ${(progress.bytesPerSecond / 1_000_000).toFixed(1)} MB/s`
+        : undefined,
+    onDismiss: () => {
+      dismissedTag = tag
+    },
     persistent: true,
     placement: 'bottom-right',
     progress: progress?.stage === 'fetch' ? progress.percent : progress ? null : undefined,
-    title: progress ? lightUpdatePhase(progress.stage) : failed ? translateNow('updates.errorTitle') : translateNow('notifications.lightUpdateAvailable')
+    title: progress
+      ? lightUpdatePhase(progress.stage)
+      : failed
+        ? translateNow('updates.errorTitle')
+        : translateNow('notifications.lightUpdateAvailable')
   })
 }

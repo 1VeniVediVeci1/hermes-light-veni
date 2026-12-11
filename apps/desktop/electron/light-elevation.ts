@@ -8,7 +8,9 @@ const ELEVATED_INTEGRITY = /S-1-16-(?:12288|16384)\b/
 
 /** Quote one argument so CommandLineToArgvW returns it unchanged. */
 export function quoteWindowsArg(arg: string): string {
-  if (arg !== '' && !/[\s"]/.test(arg)) return arg
+  if (arg !== '' && !/[\s"]/.test(arg)) {
+    return arg
+  }
   return `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`
 }
 
@@ -28,16 +30,24 @@ const ELEVATE_COMMAND = [
  * manifest. `HERMES_LIGHT_ELEVATE=0` opts out.
  */
 export function relaunchLightElevated(light: boolean, log: (message: string) => void): boolean {
-  if (process.platform !== 'win32' || !app.isPackaged || !light) return false
-  if (process.env.HERMES_LIGHT_ELEVATE === '0') return false
+  if (process.platform !== 'win32' || !app.isPackaged || !light) {
+    return false
+  }
+  if (process.env.HERMES_LIGHT_ELEVATE === '0') {
+    return false
+  }
 
   const system32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32')
   const groups = spawnSync(path.join(system32, 'whoami.exe'), ['/groups'], { encoding: 'utf8', windowsHide: true })
   if (groups.status !== 0) {
-    log(`[light-elevate] cannot read the token integrity level; continuing unelevated: ${groups.error ?? groups.stderr}`)
+    log(
+      `[light-elevate] cannot read the token integrity level; continuing unelevated: ${groups.error ?? groups.stderr}`
+    )
     return false
   }
-  if (ELEVATED_INTEGRITY.test(groups.stdout)) return false
+  if (ELEVATED_INTEGRITY.test(groups.stdout)) {
+    return false
+  }
 
   const powershell = path.join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   const encoded = Buffer.from(ELEVATE_COMMAND, 'utf16le').toString('base64')

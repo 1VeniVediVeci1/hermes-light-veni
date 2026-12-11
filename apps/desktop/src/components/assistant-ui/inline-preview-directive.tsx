@@ -2,13 +2,15 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useState } from 'react'
 
 import { requestComposerSubmit } from '@/app/chat/composer/focus'
+import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { useThemeEpoch } from '@/hooks/use-theme-epoch'
-import { isReadFileErrorResult, readDesktopFileText } from '@/lib/desktop-fs'
+import { DesktopFileMissingError, desktopFsCacheKey, isReadFileErrorResult, readDesktopFileText } from '@/lib/desktop-fs'
 import { localPreviewTarget } from '@/lib/local-preview'
 import { $hostFilesEpoch } from '@/store/host-files'
+import { $connection } from '@/store/session'
 
 /**
  * `::preview{file="…"}` — a workspace HTML file rendered LIVE inside the
@@ -355,7 +357,13 @@ function InlineHtmlFrame({
   initialHeight: number | null
   streaming: boolean
 }) {
-  const cwd = useStore(useSessionView().$cwd)
+  const view = useSessionView()
+  const cwd = useStore(view.$cwd)
+  const sessionId = useStore(view.$storedId) ?? undefined
+  const scopeKey = desktopFsCacheKey(useStore($connection))
+  // The widget belongs to THIS transcript's chat: a tile's widget must send to
+  // its own composer, never to whichever sibling chat the bus calls active.
+  const composerTarget = useComposerScope().target
   const themeEpoch = useThemeEpoch()
   // vars/font/colorScheme come from one collectThemeBridge() call so they can
   // never disagree with each other, even while this lags a repaint behind
@@ -364,8 +372,7 @@ function InlineHtmlFrame({
 
   useEffect(() => setBridge(collectThemeBridge()), [themeEpoch])
 
-  const [doc, setDoc] = useState<string | null>(null)
-  const [failed, setFailed] = useState(false)
+  const [read, setRead] = useState<{ key: string; text: string | null } | null>(null)
   const [measured, setMeasured] = useState<number | null>(null)
 
   // One token per mount: the message listener only trusts reports from the
@@ -376,6 +383,9 @@ function InlineHtmlFrame({
   // Resolve against THIS session's cwd (the file was written by its agent).
   const resolved = localPreviewTarget(file, cwd || undefined)
   const path = resolved?.path ?? null
+  const key = `${scopeKey}\0${sessionId ?? ''}\0${path ?? ''}`
+  const doc = read?.key === key ? read.text : null
+  const failed = read?.key === key && read.text === null
   // The widget is a live file: the agent answers its intents by rewriting it.
   // Re-read whenever the host may have changed files; an equal document is a
   // no-op, so an unchanged widget keeps its state.
@@ -390,31 +400,35 @@ function InlineHtmlFrame({
 
     let alive = true
 
-    void Promise.resolve(readDesktopFileText(path))
+    void Promise.resolve(readDesktopFileText(path, { sessionId }))
       .then(result => {
         if (!alive) {
           return
         }
 
         if (!result || isReadFileErrorResult(result)) {
-          setFailed(true)
+          setRead(prev => prev?.key === key ? prev : { key, text: null })
 
           return
         }
 
         if (result.binary || !result.text) {
-          setFailed(true)
+          setRead(prev => prev?.key === key ? prev : { key, text: null })
         } else {
-          setFailed(false)
-          setDoc(result.text)
+          const text = result.text
+          setRead(prev => prev?.key === key && prev.text === text ? prev : { key, text })
         }
       })
-      .catch(() => alive && setFailed(true))
+      .catch(error => {
+        if (alive) {
+          setRead(prev => prev?.key === key && !(error instanceof DesktopFileMissingError) ? prev : { key, text: null })
+        }
+      })
 
     return () => {
       alive = false
     }
-  }, [hostFilesEpoch, path, streaming])
+  }, [hostFilesEpoch, key, path, sessionId, streaming])
 
   useEffect(() => {
     // Human-speed gate on widget intents. A closure local, not state: it's
@@ -436,7 +450,7 @@ function InlineHtmlFrame({
           // but the row is typed hidden — no bubble, no UI space. The widget
           // updating IS the visible response. `false` means no visible
           // composer surface took it; the widget is told instead of assuming.
-          ack = requestComposerSubmit(decision.prompt, { target: 'active', displayKind: 'hidden' })
+          ack = requestComposerSubmit(decision.prompt, { displayKind: 'hidden', target: composerTarget })
             ? { ok: true }
             : { error: 'undelivered', ok: false }
         }
@@ -471,7 +485,7 @@ function InlineHtmlFrame({
     window.addEventListener('message', onMessage)
 
     return () => window.removeEventListener('message', onMessage)
-  }, [initialHeight, token])
+  }, [composerTarget, initialHeight, token])
 
   const { vars, font, colorScheme } = bridge
 

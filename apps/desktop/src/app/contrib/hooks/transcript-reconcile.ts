@@ -1,4 +1,3 @@
-import { graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
 import { isSessionRecentlyInterrupted } from '@/app/session/hooks/use-prompt-actions/utils'
 import { preserveLocalPendingTurnMessages } from '@/app/session/hooks/use-session-actions/utils'
 import type { SessionMessage } from '@/hermes'
@@ -55,17 +54,10 @@ export function refreshedTranscriptSignature(
     : sessionMessagesSignature(messages)
 }
 
-/** Keep backfilled pages, optimistic input, local errors, and trailing client notices. */
-export function mergeRefreshedTranscript(
-  tail: ChatMessage[],
-  previous: ChatMessage[],
-  keepBackfill = true
-): ChatMessage[] {
+/** Graft client-local rows after the durable merge, which also feeds the paging cursor. */
+export function preserveLocalTranscriptRows(messages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
   return preserveLocalSystemNotices(
-    preserveLocalAssistantErrors(
-      preserveLocalPendingTurnMessages(keepBackfill ? graftRefreshedTailOntoBackfill(tail, previous) : tail, previous),
-      previous
-    ),
+    preserveLocalAssistantErrors(preserveLocalPendingTurnMessages(messages, previous), previous),
     previous
   )
 }
