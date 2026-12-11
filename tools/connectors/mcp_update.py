@@ -68,7 +68,7 @@ def prepare_update(name: str, updates: dict[str, Any]) -> PreparedUpdate:
     from hermes_cli.mcp_config import _probe_single_server
     from hermes_cli.mcp_security import validate_mcp_server_entry
     from hermes_cli.web_routers._common import config_write_scope
-    from tools.mcp.common import mcp_server_enabled, write_mcp_server_enabled
+    from tools.mcp.models import mcp_server_enabled, write_mcp_server_enabled
 
     error = validate_updates(updates)
     if error:
