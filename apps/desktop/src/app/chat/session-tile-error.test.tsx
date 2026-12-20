@@ -1,13 +1,38 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
-import { afterEach, expect, it } from 'vitest'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
 
 import { resolveTranslations } from '@/i18n'
 import { I18nProvider } from '@/i18n/context'
-import { $sessionTiles } from '@/store/session-states'
+import { $gatewayState } from '@/store/session'
+import {
+  $sessionTiles,
+  type SessionTileDelegate,
+  sessionTileDelegate,
+  setSessionTileDelegate
+} from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { SessionTilePane } from './session-tile'
 
+it.each(['open', 'closed'] as const)('starts a secondary tile before its first socket or roster report (primary %s)', async state => {
+  const previous = sessionTileDelegate()
+  const gateway = $gatewayState.get()
+  const resumeTile = vi.fn().mockRejectedValue(new Error('fixture unavailable'))
+
+  try {
+    $gatewayState.set(state)
+    setSessionTileDelegate({ resumeTile } as unknown as SessionTileDelegate)
+    $sessionTiles.set([{ ownerRoute: { connectionId: 'remote', profile: 'writer' }, storedSessionId: 'cold' }])
+    render(<SessionTilePane storedSessionId="cold" />)
+    await waitFor(() =>
+      expect(resumeTile).toHaveBeenCalledWith('cold', { requireTranscript: false, reuseRecentAttachment: true })
+    )
+  } finally {
+    cleanup()
+    setSessionTileDelegate(previous as SessionTileDelegate)
+    $gatewayState.set(gateway)
+  }
+})
 afterEach(() => {
   cleanup()
   $sessionTiles.set([])

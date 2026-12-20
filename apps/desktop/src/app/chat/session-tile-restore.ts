@@ -1,6 +1,7 @@
 import { resolveStoredSession } from '@/app/session/hooks/use-session-actions/utils'
 import { queueSessionRestore } from '@/app/session/session-restore-queue'
-import { $connection, $gatewayState } from '@/store/session'
+import { listenMachineStates, type MachineState, machineStateNow } from '@/store/machine-status'
+import { $connection } from '@/store/session'
 import { isSessionRemovalPending } from '@/store/session-removal'
 import { $sessionTiles, $workingSessionIds, patchSessionTile, sessionTileDelegate } from '@/store/session-states'
 
@@ -100,6 +101,11 @@ export function shouldResumeSessionTile(opts: {
   return !opts.removalPending && opts.gatewayOpen && !opts.runtimeId && !opts.tileError && !opts.resuming
 }
 
+// A secondary with no socket or roster report needs its first resume to dial.
+export function canResumeTile(machine: MachineState, connectionId?: string | null): boolean {
+  return machine === 'open' || (machine === 'idle' && Boolean(connectionId))
+}
+
 function pendingTile(storedSessionId: string) {
   const tile = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
 
@@ -107,8 +113,10 @@ function pendingTile(storedSessionId: string) {
     return undefined
   }
 
+  const connectionId = tile.ownerRoute?.connectionId ?? null
+
   return shouldResumeSessionTile({
-    gatewayOpen: $gatewayState.get() === 'open',
+    gatewayOpen: canResumeTile(machineStateNow(connectionId), connectionId),
     removalPending: isSessionRemovalPending(storedSessionId),
     resuming: false,
     runtimeId: tile.pendingResume ? undefined : tile.runtimeId,
@@ -117,7 +125,7 @@ function pendingTile(storedSessionId: string) {
 }
 
 export function queueTileRestore(
-  storedSessionId: string, priority: 'visible' | 'background', stillWanted: () => boolean
+  storedSessionId: string, priority: 'visible' | 'background', stillWanted: () => boolean, requireTranscript = false
 ): Promise<void> {
   return queueSessionRestore(priority, async () => {
     const tile = stillWanted() ? pendingTile(storedSessionId) : undefined
@@ -136,7 +144,7 @@ export function queueTileRestore(
     }
 
     try {
-      const runtimeId = await delegate.resumeTile(storedSessionId, { reuseRecentAttachment: true })
+      const runtimeId = await delegate.resumeTile(storedSessionId, { requireTranscript, reuseRecentAttachment: true })
 
       if (stillCurrent()) {
         patchSessionTile(storedSessionId, { error: undefined, pendingResume: undefined, runtimeId })
@@ -185,7 +193,8 @@ export function watchLiveSessionTileRestores(): () => void {
     }
   }
 
-  const stops = [$workingSessionIds.listen(check), $sessionTiles.listen(check), $gatewayState.subscribe(check)]
+  const stops = [$workingSessionIds.listen(check), $sessionTiles.listen(check), listenMachineStates(check)]
+  check()
 
   return () => {
     stopped = true

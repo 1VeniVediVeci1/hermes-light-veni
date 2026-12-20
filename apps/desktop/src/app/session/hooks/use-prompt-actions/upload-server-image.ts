@@ -5,6 +5,7 @@ import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
 
 import { connectionAuthorityKey, type SubmissionDestination } from './submission-destination'
+import { readFileDataUrlForAttach } from './utils'
 
 interface HttpUploadRoute {
   connectionId?: string
@@ -33,10 +34,10 @@ function assertUploadRoute(destination: SubmissionDestination, connectionId: str
   }
 }
 
-function postChatImage(route: HttpUploadRoute, dataUrl: string, label: string) {
+function postChatMedia(route: HttpUploadRoute, dataUrl: string, label: string, clip = false) {
   return hermesApi<{ path: string; mime_type: string }>({
     method: 'POST',
-    path: '/api/chat/image-upload',
+    path: clip ? '/api/chat/media-upload' : '/api/chat/image-upload',
     ...route,
     body: { data_url: dataUrl, filename: label }
   })
@@ -64,7 +65,7 @@ export async function uploadRemoteImageOverHttp(
   }
 
   assertUploadRoute(destination, route.connectionId)
-  return (await postChatImage(route, dataUrl, label)).path
+  return (await postChatMedia(route, dataUrl, label)).path
 }
 
 /**
@@ -96,20 +97,24 @@ export async function uploadServerOwnedImage(
   destination: SubmissionDestination,
   path: string,
   label: string,
-  sessionId: string
+  sessionId: string,
+  // Audio/video clips stage through /api/chat/media-upload (64 MiB), read by the attach reader.
+  clip = false
 ): Promise<ComposerAttachment> {
   const route = httpUploadRoute(destination)
 
-  const dataUrl = attachment.previewUrl?.includes(';base64,')
-    ? attachment.previewUrl
-    : await window.hermesDesktop?.readFileDataUrl(path)
+  const dataUrl = clip
+    ? await readFileDataUrlForAttach(path)
+    : attachment.previewUrl?.includes(';base64,')
+      ? attachment.previewUrl
+      : await window.hermesDesktop?.readFileDataUrl(path)
 
   if (typeof dataUrl !== 'string' || !dataUrl) {
     throw new Error(`Could not read ${label}`)
   }
 
   assertUploadRoute(destination, route.connectionId)
-  const result = await postChatImage(route, dataUrl, label)
+  const result = await postChatMedia(route, dataUrl, label, clip)
 
   return {
     ...attachment,

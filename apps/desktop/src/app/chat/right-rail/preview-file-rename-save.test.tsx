@@ -33,6 +33,7 @@ function createDeferred(): Deferred {
 }
 
 interface FakeFsOptions {
+  previewChars?: number
   files?: Record<string, string>
   onReadDataUrl?: (request: HermesApiRequest) => Promise<{ dataUrl: string }> | { dataUrl: string }
   onReadText?: (request: HermesApiRequest, requestedPath: string, readIndex: number) => Promise<void> | void
@@ -58,7 +59,10 @@ function installFakeFs(options: FakeFsOptions = {}) {
           throw new Error(`404: Path not found: ${requestedPath}`)
         }
 
-        return { binary: false, path: requestedPath, text, truncated: false }
+        const limit = request.path.includes('full=1') ? undefined : options.previewChars
+        const preview = text.slice(0, limit)
+
+        return { binary: false, path: requestedPath, text: preview, truncated: preview.length < text.length }
       }
 
       if (request.path === '/api/fs/write-text') {
@@ -145,6 +149,35 @@ function replaceEditorText(editor: EditorView, text: string) {
 }
 
 describe('preview file rename and save coordination', () => {
+  it('only sends full=1 for the large file the user explicitly opted into (HADESK-884)', async () => {
+    const fullReads: string[] = []
+    installFakeFs({
+      files: { '/a.txt': 'first', '/b.txt': 'second' },
+      previewChars: 3,
+      onReadText: request => {
+        if (request.path.includes('full=1')) {
+          fullReads.push(request.path)
+        }
+      }
+    })
+    openFileTab('/a.txt')
+    const a = { ...$previewTabs.get()[0]!.target, byteSize: 9_000_000, large: true }
+    const b = { ...a, label: 'b.txt', path: '/b.txt', source: '/b.txt', url: 'file:///b.txt' }
+
+    const view = render(<LocalFilePreview reloadKey={0} target={a} />)
+    // Large text stays visible. A truncated read, not a size hint, offers a full read.
+    await screen.findByText('fir')
+    expect(fullReads).toEqual([])
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Preview anyway' }))
+    await screen.findByText('first')
+    expect(fullReads[0]).toContain('full=1')
+
+    view.rerender(<LocalFilePreview reloadKey={1} target={b} />)
+    await screen.findByText('sec')
+    expect(fullReads.map(path => new URL(path, 'http://localhost').searchParams.get('path'))).toEqual(['/a.txt'])
+  })
+
   beforeEach(() => {
     Object.defineProperties(Range.prototype, {
       getClientRects: { configurable: true, value: () => [] },

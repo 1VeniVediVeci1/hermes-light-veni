@@ -14,25 +14,53 @@ from .method_ctx import HandlerRegistry, bind_module
 _registry = HandlerRegistry()
 
 
-# Bytes sent inline in a data URL: the native Desktop reader's own attach cap (Electron reads at most
-# 256 MiB), which also bounds the base64 text and its decoded copy held in memory. A host file named
-# by path is copied in chunks and has no cap; a browser upload's copy has the tighter browser cap.
+# Default inline file and image limits. The profile's attachments.max_bytes can override them;
+# audio/video has an independent provider limit. A path on the host can be copied in chunks.
 _ATTACHMENT_MAX_BYTES = 256 * 1024 * 1024
 _ATTACH_BYTES_MAX_BYTES = 25 * 1024 * 1024
+_MEDIA_ATTACH_BYTES_MAX_BYTES = 64 * 1024 * 1024
+_COPY_CHUNK_BYTES = 1024 * 1024
+
+
+class AttachmentReadPermissionError(PermissionError):
+    """Source file exists on the gateway host, but this process cannot read it (e.g. macOS TCC)."""
+
+    def __init__(self, path, exc: PermissionError):
+        super().__init__(exc.errno, exc.strerror, str(path))
+        self.source_path = path
 
 # Leading magic bytes -> file extension, for filename-less uploads.
 _IMAGE_MAGIC: tuple[tuple[bytes, str], ...] = (
     (b"\x89PNG\r\n\x1a\n", ".png"), (b"\xff\xd8\xff", ".jpg"), (b"GIF87a", ".gif"),
     (b"GIF89a", ".gif"), (b"BM", ".bmp"))
 
-# Context-ref values containing any of these must be quoted (desktop formatRefValue parity).
-_ATTACHMENT_REF_NEEDS_QUOTING_RE = _re.compile(r"""[\s()\[\]{}<>"'`]""")
+# Quote literal filenames that would otherwise lose punctuation or become a line range.
+_ATTACHMENT_REF_NEEDS_QUOTING_RE = _re.compile(r"""[\s()\[\]{}<>"'`]|:\d+(?:-\d+)?$|[,.;!?]$""")
 del _re  # bodies are rebound onto server globals: import inside functions only
 
 
 def _too_large(label: str, size: int, max_bytes: int) -> str:
     """The refusal of a payload over its cap: ``image too large (31457280 bytes; cap is 25 MB)``."""
-    return f"{label} too large ({size} bytes; cap is {max_bytes // (1024 * 1024)} MB)"
+    cap = f"{max_bytes // (1024 * 1024)} MB" if max_bytes >= 1024 * 1024 else f"{max_bytes} bytes"
+    return f"{label} too large ({size} bytes; cap is {cap})"
+
+
+def _under_profile_home(profile_home, fn, *args):
+    """``fn(*args)`` with *profile_home* as the Hermes home (the process home when unset). Attach
+    RPCs run before ``prompt.submit`` installs the profile scope, so ambient config reads belong
+    to the launch profile, not the session's."""
+    if not profile_home:
+        return fn(*args)
+    from agent.runtime_scope import bind_profile_scope
+    with bind_profile_scope(profile_home, hydrate_secrets=False):
+        return fn(*args)
+
+
+def _attachment_cap(profile_home, default: int) -> int | None:
+    """The byte cap for one attachment of the session's profile: *default* unless that profile's
+    ``attachments.max_bytes`` says otherwise (``None``: no cap)."""
+    from hermes_cli.attachment_limits import attachment_size_cap
+    return _under_profile_home(profile_home, attachment_size_cap, default)
 
 
 def _b64_payload(
@@ -40,7 +68,8 @@ def _b64_payload(
 ) -> bytes:
     """Strip an optional ``data:...;base64,`` wrapper and all whitespace, then strictly decode.
     Over *max_bytes* raises ``OverflowError`` with the refusal, before decoding when the base64
-    text is already too long. ``None`` means no cap (``attachments.max_bytes: 0``)."""
+    text is already too long. ``None`` is no cap (``attachments.max_bytes: 0``): the decoded copy
+    is then 3/4 of base64 text the caller already holds."""
     import base64 as _base64
     import re as _re
     cleaned = (raw or "").strip()
@@ -140,11 +169,12 @@ def _profile_attachments_storage(profile_home) -> str:
         with _contextlib.suppress(Exception):
             from hermes_cli.config_backend import config_exists
             from hermes_cli.config_effective import load_user_config_effective
+            from hermes_cli.config_schema import AttachmentsSection
             cfg_path = home / "config.yaml"
             if config_exists(cfg_path):
                 attachments_cfg = load_user_config_effective(cfg_path).get("attachments")
                 if isinstance(attachments_cfg, dict):
-                    return str(attachments_cfg.get("storage") or "").strip().lower()
+                    return AttachmentsSection.parse(attachments_cfg).storage
     except ConfigBackendUnavailable as exc:
         logger.warning("attachments.storage for %s unavailable (%s); staging in the profile home", home, exc.code)
     return ""
@@ -162,6 +192,13 @@ def _session_attachments_workspace(session: dict) -> Path | None:
         return None
     with _contextlib.suppress(Exception):
         workspace = Path(_session_cwd(session)).resolve()
+        store = (workspace / ".hermes" / "attachments").resolve()
+        # A checked-out repository can ship either directory as a link out of the workspace.
+        if not store.is_relative_to(workspace):
+            return None
+        if own_home := session.get("attachment_own_home"):
+            from agent.context_references import _ensure_own_profile_path
+            _ensure_own_profile_path(store, own_home)
         if workspace.is_dir():
             return workspace
     return None
@@ -231,13 +268,15 @@ def _sanitize_attachment_name(name: str) -> str:
     return candidate.strip().strip(".") or "attachment"
 
 
-def _read_attachment_bytes(path: Path, max_bytes: int) -> bytes:
-    # Bound the actual read, not just stat(): the source can grow after inspection.
-    with path.open("rb") as source:
-        payload = source.read(max_bytes + 1)
-        if len(payload) > max_bytes:
+def _copy_attachment(source, upload, max_bytes: int | None) -> None:
+    """Stream *source* into *upload* in chunks; never holds the file in memory, whatever the cap.
+    Bound the actual copy, not just stat(): the source can grow after inspection."""
+    copied = 0
+    while chunk := source.read(_COPY_CHUNK_BYTES):
+        copied += len(chunk)
+        if max_bytes is not None and copied > max_bytes:
             raise ValueError(_too_large("attachment", os.fstat(source.fileno()).st_size, max_bytes))
-    return payload
+        upload.write(chunk)
 
 
 def _stage_browser_file_attachment(session: dict, staged_upload: object, name: str) -> tuple[Path, bool]:
@@ -250,16 +289,17 @@ def _stage_browser_file_attachment(session: dict, staged_upload: object, name: s
     the copy is the native Desktop's out-of-workspace file attach, capped at the browser limit.
     """
     from hermes_constants import WEBAPP_ATTACHMENT_MAX_BYTES
-    from hermes_cli.attachment_limits import attachment_size_cap
     from hermes_cli.staged_uploads import parse_staged_upload, resolve_staged_upload
 
     raw_home, raw_path = parse_staged_upload(staged_upload)
-    source = resolve_staged_upload(Path(raw_home), raw_path)
+    profile_home = session.get("profile_home")
+    # The receipt is redeemed under the session profile's size policy, as the copy below is.
+    source = _under_profile_home(profile_home, resolve_staged_upload, Path(raw_home), raw_path)
     # Copied into attachments/ even inside the workspace: the upload route prunes its staging after
     # 7 days. attachments/ is also visible to container/SSH terminal backends through cache mounts.
     return _stage_session_file_attachment(
-        session, raw_path=str(source), data_url="", name=name,
-        max_bytes=attachment_size_cap(WEBAPP_ATTACHMENT_MAX_BYTES), staged=True)
+        session, raw_path=str(source), data_url="", name=name, staged=True,
+        max_bytes=_attachment_cap(profile_home, WEBAPP_ATTACHMENT_MAX_BYTES))
 
 
 def _referenced_in_place(session: dict, path: Path, workspace: Path, *, staged: bool) -> bool:
@@ -276,6 +316,18 @@ def _referenced_in_place(session: dict, path: Path, workspace: Path, *, staged: 
     return not is_staged_upload(Path(profile_home) if profile_home else _hermes_home, path)
 
 
+def _decode_inline_attachment_data_url(data_url: str, *, max_bytes: int | None) -> bytes:
+    """Decode an inline base64 data URL (any media type) under the attachment byte cap."""
+    import binascii as _binascii
+    import re as _re
+    try:
+        return _b64_payload(
+            data_url, r"^data:[^;,]*(?:;[^;,=]+=[^;,]+)*;base64,(.*)$", _re.DOTALL | _re.IGNORECASE,
+            max_bytes=max_bytes)
+    except (ValueError, _binascii.Error) as exc:
+        raise ValueError("invalid data_url payload") from exc
+
+
 def _stage_session_file_attachment(
     session: dict, *, raw_path: str, data_url: str, name: str, max_bytes: int | None = None,
     staged: bool = False,
@@ -286,7 +338,8 @@ def _stage_session_file_attachment(
     gateway -> ``data_url`` bytes decoded into ``attachments/``. A browser upload (*staged*, or a
     path in the profile's ``uploads/``) is always copied. ``max_bytes`` caps the copy of a
     browser upload; a host file is copied whatever its size, inline bytes up to
-    ``_ATTACHMENT_MAX_BYTES``."""
+    ``_ATTACHMENT_MAX_BYTES`` (both replaced by the profile's ``attachments.max_bytes``). Either
+    copy is streamed or sized by text the caller already holds, never read whole from disk."""
     workspace = Path(_session_cwd(session)).resolve()
     resolved = None
     if raw_path:
@@ -302,60 +355,66 @@ def _stage_session_file_attachment(
                 path_token, _remainder = _split_path_input(raw_path)
                 found = _resolve_attachment_path(path_token)
                 resolved = Path(found).resolve() if found is not None else None
+    source_handle = None
+    payload: bytes | None = None
     if resolved is not None:
-        if _referenced_in_place(session, resolved, workspace, staged=staged):
-            return resolved, False
-        # Without a cap the copy below streams the file, so its size never reaches memory.
-        payload = None if max_bytes is None else _read_attachment_bytes(resolved, max_bytes)
-        filename = resolved.name
-    else:
+        try:
+            # Verify/open the source before returning in-place or allocating in attachments/ so
+            # source EPERM (e.g. macOS TCC on ~/Downloads or ~/Desktop, even when workspace is ~)
+            # stays distinct from destination storage errors and triggers the byte fallback.
+            if _referenced_in_place(session, resolved, workspace, staged=staged):
+                with resolved.open("rb"):
+                    pass
+                return resolved, False
+            if max_bytes is not None and (size := resolved.stat().st_size) > max_bytes:
+                raise ValueError(_too_large("attachment", size, max_bytes))
+            source_handle = resolved.open("rb")
+            filename = resolved.name
+        except PermissionError as exc:
+            if not data_url:
+                raise AttachmentReadPermissionError(resolved, exc) from exc
+            resolved = None
+    if resolved is None:
         if not data_url:
             raise ValueError("file not found on gateway and no data_url provided")
-        # Any media type (unlike the image-specific decoder); bare base64 also accepted.
-        import binascii as _binascii
-        import re as _re
-        from hermes_cli.attachment_limits import attachment_size_cap
-        inline_max = attachment_size_cap(_ATTACHMENT_MAX_BYTES)
+        inline_max = _attachment_cap(session.get("profile_home"), _ATTACHMENT_MAX_BYTES)
         if max_bytes is not None:
             inline_max = max_bytes if inline_max is None else min(max_bytes, inline_max)
-        try:
-            payload = _b64_payload(
-                data_url, r"^data:[^;,]*(?:;[^;,=]+=[^;,]+)*;base64,(.*)$", _re.DOTALL | _re.IGNORECASE,
-                max_bytes=inline_max)
-        except (ValueError, _binascii.Error) as exc:
-            raise ValueError("invalid data_url payload") from exc
+        payload = _decode_inline_attachment_data_url(data_url, max_bytes=inline_max)
         filename = _sanitize_attachment_name(name or Path(str(raw_path or "")).name)
-    root = _session_home_dir(session, "attachments")
-    root.mkdir(parents=True, exist_ok=True)
-    filename = _sanitize_attachment_name(filename)
-    target = root / filename
-    stem = Path(filename).stem or "attachment"
-    suffix = Path(filename).suffix
-    counter = 2
-    # O_CREAT|O_EXCL: never follows a planted (dangling) symlink, never races a same-name upload.
-    while True:
-        try:
-            # Windows CREATE_NEW follows a dangling symlink and creates its target outside root;
-            # an existing link of any kind is an occupied name on every platform.
-            if os.path.lexists(target):
-                raise FileExistsError(target)
-            upload = target.open("xb")
-        except FileExistsError:
-            target = root / f"{stem}-{counter}{suffix}"
-            counter += 1
-        else:
-            break
     try:
-        with upload:
-            if payload is None:
-                import shutil as _shutil
-                with resolved.open("rb") as source:
-                    _shutil.copyfileobj(source, upload, 1024 * 1024)
+        root = _session_home_dir(session, "attachments")
+        root.mkdir(parents=True, exist_ok=True)
+        filename = _sanitize_attachment_name(filename)
+        target = root / filename
+        stem = Path(filename).stem or "attachment"
+        suffix = Path(filename).suffix
+        counter = 2
+        # O_CREAT|O_EXCL: never follows a planted (dangling) symlink, never races a same-name upload.
+        while True:
+            try:
+                # Windows CREATE_NEW follows a dangling symlink and creates its target outside root;
+                # an existing link of any kind is an occupied name on every platform.
+                if os.path.lexists(target):
+                    raise FileExistsError(target)
+                upload = target.open("xb")
+            except FileExistsError:
+                target = root / f"{stem}-{counter}{suffix}"
+                counter += 1
             else:
-                upload.write(payload)
-    except Exception:
-        target.unlink(missing_ok=True)
-        raise
+                break
+        try:
+            with upload:
+                if source_handle is not None:
+                    _copy_attachment(source_handle, upload, max_bytes)
+                elif payload is not None:
+                    upload.write(payload)
+        except Exception:
+            target.unlink(missing_ok=True)
+            raise
+    finally:
+        if source_handle is not None:
+            source_handle.close()
     return target.resolve(), True
 
 

@@ -21,6 +21,11 @@ CHAT_FILE_BODY_MAX_BYTES = WEBAPP_ATTACHMENT_MAX_BYTES + 64 * 1024
 CHAT_IMAGE_MAX_BYTES = 25 * 1024 * 1024
 CHAT_IMAGE_BODY_MAX_BYTES = 4 * -(-CHAT_IMAGE_MAX_BYTES // 3) + 64 * 1024
 
+# Largest decoded audio file or video /api/chat/media-upload stores (OpenAI's per-request audio
+# ceiling); its JSON body is bounded the same way as an image's.
+CHAT_MEDIA_MAX_BYTES = 64 * 1024 * 1024
+CHAT_MEDIA_BODY_MAX_BYTES = 4 * -(-CHAT_MEDIA_MAX_BYTES // 3) + 64 * 1024
+
 _MULTIPART_OVERHEAD_BYTES = 64 * 1024
 
 
@@ -43,11 +48,12 @@ def chat_image_body_max_bytes() -> int | None:
 _BODY_MAX_BYTES = {
     "/api/chat/file-upload": chat_file_body_max_bytes,
     "/api/chat/image-upload": chat_image_body_max_bytes,
+    "/api/chat/media-upload": lambda: CHAT_MEDIA_BODY_MAX_BYTES,
 }
 
 
 class ChatFileUploadLimitMiddleware:
-    """Refuse a chat file or image upload with 413 once its body passes the route's cap: at once
+    """Refuse a chat file, image or media upload with 413 once its body passes the route's cap: at once
     when Content-Length declares more, else at the first chunk past it. Only on the surfaces whose
     policy serves the browser's file routes (the Webapp); elsewhere uploads reach their handlers
     as on main."""

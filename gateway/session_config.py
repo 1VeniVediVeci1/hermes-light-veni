@@ -57,7 +57,7 @@ def _client_config(cfg):
     # Allowlisted after redaction: ``record_key`` is a keybinding, not a credential, but the
     # structural masker treats every ``*_key`` leaf as one. The voice section's real secrets
     # (``api_key``) never enter the projection.
-    result['voice'] = {key: cfg.get('voice', {}).get(key) for key in ('record_key', 'submit_mode')
+    result['voice'] = {key: cfg.get('voice', {}).get(key) for key in ('record_key', 'submit_mode', 'auto_tts')
                        if key in cfg.get('voice', {})}
     return result
 
@@ -222,7 +222,7 @@ def _project(params, policy, cfg):
 
 
 async def model_options(connection, ref, params):
-    flags = {'explicit_only', 'include_unconfigured', 'refresh'}
+    flags = {'explicit_only', 'include_unconfigured', 'refresh', 'picker_usage'}
     if (set(params) - flags - {'profile', 'session_id'}
             or any(type(params[k]) is not bool for k in flags & params.keys())):
         raise AuthorityRefusal('invalid_params')
@@ -234,22 +234,17 @@ async def model_options(connection, ref, params):
     def discover():
         from gateway.config import Platform
         from gateway.run import _profile_runtime_scope
-        from gateway.session_messaging_picks import messaging_model_route
-        from hermes_cli.inventory import load_picker_context, build_model_options_payload
+        from hermes_cli.inventory import build_model_options_payload, session_picker_context
         with _profile_runtime_scope(Path(authority.profile_id)):
-            if agent is None and policy is None and live is not None and live.source is not None and live.source.platform != Platform.LOCAL:
-                # A model pick evicts the cached agent. Read the saved chat override instead of
-                # reverting the picker to the profile default until the next turn builds an agent.
-                model, selected, base_url, _ = messaging_model_route(authority.runner, live)
-            else:
-                selected = getattr(agent, 'provider', None) or (policy.provider if policy else None)
-                model = getattr(agent, 'model', None) or (policy.model if policy else None)
-                base_url = getattr(agent, 'base_url', None) or (policy.base_url if policy else None)
-            ctx = load_picker_context()
-            if selected == 'custom':
-                from hermes_cli.runtime_provider import canonical_custom_identity
-                selected = canonical_custom_identity(base_url=base_url, config_provider=ctx.current_provider, model=model,
-                                                     requested=getattr(agent, 'requested_provider', None)) or selected
-            return build_model_options_payload(ctx.with_overrides(current_provider=selected,
-                current_model=model, current_base_url=base_url), **{k: params[k] for k in flags & params.keys()})
+            selection = policy
+            if (agent is None and policy is None and live is not None
+                    and live.source is not None and live.source.platform != Platform.LOCAL):
+                # A messaging pick evicts the cached agent. Display the next turn's route without
+                # treating a saved selection as a live login for the usage probe.
+                from types import SimpleNamespace
+                from gateway.session_messaging_picks import _messaging_route
+                provider, model, base_url, _ = _messaging_route(authority.runner, live)
+                selection = SimpleNamespace(provider=provider, model=model, base_url=base_url)
+            ctx = session_picker_context(agent, policy=selection, session_requested=bool(ref.session_id))
+            return build_model_options_payload(ctx, **{k: params[k] for k in flags & params.keys()})
     return await asyncio.to_thread(discover)

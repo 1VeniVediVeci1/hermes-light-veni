@@ -200,7 +200,7 @@ function parseTabList(parsed: unknown): PreviewTab[] {
 }
 
 /** The tabs a profile's rail is showing, keyed by profile. */
-type TabsByProfile = Record<string, PreviewTab[]>
+type TabsByProfile = Map<string, PreviewTab[]>
 
 /** Read every profile's bucket. A value written by a build that stored ONE
  *  global array is held back and adopted by the first scope to arrive rather
@@ -213,17 +213,17 @@ function loadTabsByProfile(): TabsByProfile {
   if (Array.isArray(stored)) {
     pendingLegacyTabs = parseTabList(stored)
 
-    return {}
+    return new Map()
   }
 
   if (!stored || typeof stored !== 'object') {
-    return {}
+    return new Map()
   }
 
-  const byProfile: TabsByProfile = {}
+  const byProfile: TabsByProfile = new Map()
 
   for (const [key, value] of Object.entries(stored as Record<string, unknown>)) {
-    byProfile[normalizeProfileKey(key)] = parseTabList(value)
+    byProfile.set(normalizeProfileKey(key), parseTabList(value))
   }
 
   return byProfile
@@ -243,15 +243,12 @@ function persistableTabs(tabs: PreviewTab[]): PreviewTab[] {
 }
 
 function persistTabs() {
-  const buckets: TabsByProfile = {}
-
-  for (const [key, tabs] of Object.entries(tabsByProfile)) {
-    const persistable = persistableTabs(tabs)
-
-    if (persistable.length > 0) {
-      buckets[key] = persistable
-    }
-  }
+  // Built with defineProperty semantics: a profile key like `__proto__` stays an own key.
+  const buckets = Object.fromEntries(
+    [...tabsByProfile]
+      .map(([key, tabs]) => [key, persistableTabs(tabs)] as const)
+      .filter(([, tabs]) => tabs.length > 0)
+  )
 
   // `dataUrl` holds inline bytes that cannot be restored; drop the key wherever
   // it survives the filter above (an image tab). An empty map removes the key
@@ -295,7 +292,7 @@ $previewTabs.subscribe(tabs => {
   }
 
   // `subscribe` hands a readonly view; the bucket is a mutable store of its own.
-  tabsByProfile[viewKey] = [...tabs]
+  tabsByProfile.set(viewKey, [...tabs])
   persistTabs()
   forgetGonePendingTabs()
 })
@@ -305,7 +302,7 @@ $previewTabs.subscribe(tabs => {
 // `setPreviewScope` early-returns and nothing else moves the bucket into the
 // atom. Suppressed like the creation emission above — a persist here would
 // echo the just-read record back out (wiping a legacy store before adoption).
-$previewTabs.set(tabsByProfile[viewKey] ?? [])
+$previewTabs.set(tabsByProfile.get(viewKey) ?? [])
 adoptingStoredTabs = false
 
 /** Re-home the rail onto the profile that owns the chat on screen. Called by
@@ -332,13 +329,13 @@ export function getPreviewScope(): string {
  *  while the popped tab belongs to another profile). */
 function applyPreviewScope(next: string) {
   if (pendingLegacyTabs) {
-    tabsByProfile[next] = [...(tabsByProfile[next] ?? []), ...pendingLegacyTabs]
+    tabsByProfile.set(next, [...(tabsByProfile.get(next) ?? []), ...pendingLegacyTabs])
     pendingLegacyTabs = null
     persistTabs()
   }
 
   viewKey = next
-  $previewTabs.set(tabsByProfile[next] ?? [])
+  $previewTabs.set(tabsByProfile.get(next) ?? [])
 }
 
 /** Drop one profile's rail. Delete counterpart of the tiles store's
@@ -349,7 +346,7 @@ function applyPreviewScope(next: string) {
 export function dropPreviewTabsForProfile(profile: string, local = true) {
   const key = normalizeProfileKey(profile)
 
-  delete tabsByProfile[key]
+  tabsByProfile.delete(key)
   persistTabs()
 
   if (key === viewKey) {
@@ -380,11 +377,11 @@ export function migratePreviewTabsForProfile(oldProfile: string, newProfile: str
     return
   }
 
-  const moved = tabsByProfile[from]
+  const moved = tabsByProfile.get(from)
 
   if (moved) {
-    delete tabsByProfile[from]
-    tabsByProfile[to] = [...(tabsByProfile[to] ?? []), ...moved]
+    tabsByProfile.delete(from)
+    tabsByProfile.set(to, [...(tabsByProfile.get(to) ?? []), ...moved])
   }
 
   // The view belongs to the renamed profile; only its NAME changed. Re-point it
@@ -399,7 +396,7 @@ export function migratePreviewTabsForProfile(oldProfile: string, newProfile: str
   persistTabs()
 
   if (wasInView) {
-    $previewTabs.set(tabsByProfile[to] ?? [])
+    $previewTabs.set(tabsByProfile.get(to) ?? [])
   }
 
   // P2-7 (#150283): move the imported sign-ins record + per-profile cookie jar (Electron main,
@@ -439,7 +436,7 @@ export function previewTabIdsVisibleTo(owner: PreviewOwner): string[] {
 
   const buckets: [string, readonly PreviewTab[]][] = [
     [viewKey, $previewTabs.get()],
-    ...Object.entries(tabsByProfile).filter(([key]) => key !== viewKey)
+    ...[...tabsByProfile].filter(([key]) => key !== viewKey)
   ]
 
   return buckets.flatMap(([key, tabs]) => bucketTabsFor(tabs, who, key, viewKey)).map(tab => tab.id)
@@ -499,11 +496,11 @@ export function rekeyPreviewTabsSession(previousId: string, nextId: string): voi
 
   let backgroundChanged = false
 
-  for (const [key, tabs] of Object.entries(tabsByProfile)) {
+  for (const [key, tabs] of tabsByProfile) {
     const next = key === viewKey ? null : rekey(tabs)
 
     if (next) {
-      tabsByProfile[key] = next
+      tabsByProfile.set(key, next)
       backgroundChanged = true
     }
   }
@@ -601,7 +598,7 @@ function forgetGonePendingTabs(): void {
     return
   }
 
-  const alive = new Set<string>(Object.values(tabsByProfile).flatMap(tabs => tabs.map(tab => tab.id)))
+  const alive = new Set<string>([...tabsByProfile.values()].flatMap(tabs => tabs.map(tab => tab.id)))
 
   if ([...pending.keys()].some(id => !alive.has(id))) {
     $pendingRuntimeByTab.set(new Map([...pending].filter(([id]) => alive.has(id))))
@@ -627,11 +624,11 @@ export function adoptPendingRuntimeTabs(runtimeId: string, storedSessionId: stri
 
   let backgroundChanged = false
 
-  for (const [key, tabs] of Object.entries(tabsByProfile)) {
+  for (const [key, tabs] of tabsByProfile) {
     const next = key === viewKey ? null : adopt(tabs)
 
     if (next) {
-      tabsByProfile[key] = next
+      tabsByProfile.set(key, next)
       backgroundChanged = true
     }
   }
@@ -1179,7 +1176,7 @@ export function findPreviewTabTokensForRename(
   const isViewBucket = targetProfileKey === viewKey
   const targetConnectionId = ownerScope?.connectionId?.trim() || undefined
   const originLegacyKey = targetConnectionId ? undefined : legacyConnectionOriginKey()
-  const tabs = isViewBucket ? $previewTabs.get() : (tabsByProfile[targetProfileKey] ?? [])
+  const tabs = isViewBucket ? $previewTabs.get() : (tabsByProfile.get(targetProfileKey) ?? [])
 
   for (const tab of tabs) {
     if (tab.target.kind !== 'file') {
@@ -1366,7 +1363,7 @@ export function retargetPreviewTabsForRename(
   const targetConnectionId = ownerScope?.connectionId?.trim() || undefined
   const dirtyUrls = isViewBucket ? $dirtyPreviewUrls.get() : {}
   const remote = Boolean(ownerScope?.remote)
-  const current = isViewBucket ? $previewTabs.get() : (tabsByProfile[targetProfileKey] ?? [])
+  const current = isViewBucket ? $previewTabs.get() : (tabsByProfile.get(targetProfileKey) ?? [])
   const pendingHtml: RetargetedHtmlTab[] = []
   let changed = false
 
@@ -1403,7 +1400,7 @@ export function retargetPreviewTabsForRename(
         silentPreviewTabUpdate = false
       }
     } else {
-      tabsByProfile[targetProfileKey] = next
+      tabsByProfile.set(targetProfileKey, next)
       persistTabs()
     }
   }
@@ -1639,9 +1636,9 @@ export function prunePreviewTabsForSession(sessionId: string): void {
   const keep = (tab: PreviewTab) => tab.pinned || currentSessionId(tab.sessionId) !== doomed
   let backgroundChanged = false
 
-  for (const [key, tabs] of Object.entries(tabsByProfile)) {
+  for (const [key, tabs] of tabsByProfile) {
     if (key !== viewKey && !tabs.every(keep)) {
-      tabsByProfile[key] = tabs.filter(keep)
+      tabsByProfile.set(key, tabs.filter(keep))
       backgroundChanged = true
     }
   }
