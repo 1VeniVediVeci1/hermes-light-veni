@@ -20,12 +20,16 @@ import { isThinkingEnabled, reasoningEffortClamp, resolveReasoningEffort } from 
 
 /** The radio's levels: only the model's declared ones when it declares any
  *  (#164122: a template that rejects `medium` never offers it), else all.
- *  `persistent` stays hidden unless the model/route explicitly offers it (#168388). */
+ *  `persistent` is a mode, not a declared wire level, so a declared list never carries it: it
+ *  shows exactly when the model/route offers it (#168388), as the gateway's
+ *  `offered_effort_levels` does. */
 export function declaredEffortChoices(
   levels?: readonly string[] | null,
   persistentSupported = false
 ): readonly ReasoningEffort[] {
-  const base = levels?.length ? REASONING_EFFORTS.filter(value => levels.includes(value)) : REASONING_EFFORTS
+  const base = levels?.length
+    ? REASONING_EFFORTS.filter(value => value === 'persistent' || levels.includes(value))
+    : REASONING_EFFORTS
 
   return persistentSupported ? base : base.filter(value => value !== 'persistent')
 }

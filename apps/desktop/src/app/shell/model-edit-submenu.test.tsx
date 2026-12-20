@@ -221,6 +221,25 @@ describe('the effort radio', () => {
     expect(onSetOptions).toHaveBeenCalledWith({ effort: 'persistent' })
   })
 
+  // A relay declaring its levels offers Persistent as a separate capability, never in the list.
+  it('offers Persistent beside the declared levels when the route offers it', () => {
+    const onSetOptions = vi.fn()
+    renderSubmenu({
+      effort: 'persistent',
+      effortLevels: ['none', 'low', 'high', 'xhigh', 'max'],
+      effortWire: 'persistent',
+      fastControl: { kind: 'none' },
+      onSetOptions,
+      persistentSupported: true,
+      reasoning: true
+    })
+    expect(offered()).toEqual(['Low', 'High', 'Extra High', 'Max', 'Persistent'])
+    const checked = screen.getAllByRole('menuitemradio').filter(row => row.getAttribute('aria-checked') === 'true')
+    expect(checked.map(row => row.textContent)).toEqual(['Persistent'])
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'High' }))
+    expect(onSetOptions).toHaveBeenCalledWith({ effort: 'high' })
+  })
+
   it('marks the level the route sends when the effort is one the model does not offer', () => {
     renderSubmenu({
       effort: '',
