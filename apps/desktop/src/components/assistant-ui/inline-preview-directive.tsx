@@ -7,8 +7,15 @@ import { useSessionView } from '@/app/chat/session-view'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { useThemeEpoch } from '@/hooks/use-theme-epoch'
-import { DesktopFileMissingError, desktopFsCacheKey, isReadFileErrorResult, readDesktopFileText } from '@/lib/desktop-fs'
+import {
+  DesktopFileMissingError,
+  desktopFsCacheKey,
+  isDesktopFsRemoteMode,
+  isReadFileErrorResult,
+  readDesktopFileText
+} from '@/lib/desktop-fs'
 import { localPreviewTarget } from '@/lib/local-preview'
+import { deferNetworkPreview } from '@/lib/media'
 import { isContainedPath } from '@/lib/path-compare'
 import { $hostFilesEpoch } from '@/store/host-files'
 import { $connection } from '@/store/session'
@@ -388,7 +395,11 @@ function InlineHtmlFrame({
   // Only a file inside that workspace renders live unasked; any other path
   // gets the card, so the user chooses to open a page from elsewhere.
   const resolved = localPreviewTarget(file, cwd || undefined)
-  const path = resolved?.path && cwd && isContainedPath(cwd, resolved.path) ? resolved.path : null
+  const candidate = resolved?.path
+  const path =
+    candidate && cwd && isContainedPath(cwd, candidate) && (isDesktopFsRemoteMode() || !deferNetworkPreview(candidate))
+      ? candidate
+      : null
   const key = `${scopeKey}\0${sessionId ?? ''}\0${path ?? ''}`
   const doc = read?.key === key ? read.text : null
   const failed = read?.key === key && read.text === null
@@ -406,7 +417,7 @@ function InlineHtmlFrame({
 
     let alive = true
 
-    void Promise.resolve(readDesktopFileText(path, { sessionId }))
+    void Promise.resolve(readDesktopFileText(path, { sessionId }, { automatic: true, workspaceRoot: cwd }))
       .then(result => {
         if (!alive) {
           return
@@ -434,7 +445,7 @@ function InlineHtmlFrame({
     return () => {
       alive = false
     }
-  }, [hostFilesEpoch, key, path, sessionId, streaming])
+  }, [cwd, hostFilesEpoch, key, path, sessionId, streaming])
 
   useEffect(() => {
     // Human-speed gate on widget intents. A closure local, not state: it's

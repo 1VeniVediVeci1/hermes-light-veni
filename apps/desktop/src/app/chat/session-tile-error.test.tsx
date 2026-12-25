@@ -1,4 +1,6 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { resolveTranslations } from '@/i18n'
@@ -23,7 +25,13 @@ it.each(['open', 'closed'] as const)('starts a secondary tile before its first s
     $gatewayState.set(state)
     setSessionTileDelegate({ resumeTile } as unknown as SessionTileDelegate)
     $sessionTiles.set([{ ownerRoute: { connectionId: 'remote', profile: 'writer' }, storedSessionId: 'cold' }])
-    render(<SessionTilePane storedSessionId="cold" />)
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={new QueryClient()}>
+          <SessionTilePane storedSessionId="cold" />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
     await waitFor(() =>
       expect(resumeTile).toHaveBeenCalledWith('cold', { requireTranscript: false, reuseRecentAttachment: true })
     )

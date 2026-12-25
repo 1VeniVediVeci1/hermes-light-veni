@@ -321,7 +321,7 @@ function NotificationItem({ notification, stack }: { notification: AppNotificati
               value={(notification.progress ?? 0) / 100}
             />
           )}
-          {hasDetail && <NotificationDetail detail={notification.detail || ''} />}
+          {hasDetail && <NotificationDetail detail={notification.detail || ''} open={notification.detailOpen} />}
           {(notification.action || notification.secondaryAction) && (
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               {notification.action && (
@@ -381,12 +381,12 @@ function NotificationItem({ notification, stack }: { notification: AppNotificati
   )
 }
 
-function NotificationDetail({ detail }: { detail: string }) {
+function NotificationDetail({ detail, open }: { detail: string; open?: boolean }) {
   const { t } = useI18n()
   const copy = t.notifications
 
   return (
-    <details className="mt-2 text-xs text-muted-foreground">
+    <details className="mt-2 text-xs text-muted-foreground" open={open}>
       <summary className="select-none font-medium text-muted-foreground hover:text-foreground">{copy.details}</summary>
       <div className="mt-1 rounded-md bg-background/65 p-2">
         <pre

@@ -1,4 +1,6 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { withRoutedSessionRestore } from '@/app/session/session-restore-queue'
@@ -46,7 +48,14 @@ it('restores the route, both visible split panes, and then a running hidden tile
   $sessionTiles.set(['hidden', 'left', 'right', 'live'].map(storedSessionId => ({ storedSessionId })))
   const stop = watchLiveSessionTileRestores()
   const paneSet = (hiddenVisible: boolean) => <>{shown('hidden', hiddenVisible)}{shown('left')}{shown('right')}</>
-  const panes = render(paneSet(false))
+  const client = new QueryClient()
+  const panes = render(paneSet(false), {
+    wrapper: ({ children }) => (
+      <MemoryRouter>
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      </MemoryRouter>
+    )
+  })
 
   try {
     let finishRoute!: () => void

@@ -61,6 +61,7 @@ import type {
   SessionRedirectResponse
 } from '../../../types'
 import type { CreateBackendSessionForSend } from '../use-session-actions/create-overrides'
+import { bindAcceptedCorrection } from '../use-session-actions/optimistic-user-dedup'
 import type { BranchTarget } from '../use-session-actions/options'
 
 import { uploadComposerMedia } from './attach-media'
@@ -1068,6 +1069,10 @@ export function usePromptActions({
             return true
           }
 
+          if (result?.status === 'redirected' || result?.status === 'queued') {
+            updateSessionState(id, state => bindAcceptedCorrection(state, messageId, result.submission_id))
+          }
+
           if (result?.status === 'redirected') {
             noteDesktopChatSession(id)
 
@@ -1385,7 +1390,7 @@ export function usePromptActions({
       setMutableRef(busyRef, true)
       setBusy(true)
       setAwaitingResponse(true)
-      updateSessionState(sessionId, state => applyRewindOptimistic(state, plan.sourceIndex))
+      updateSessionState(sessionId, state => applyRewindOptimistic(state, plan.sourceIndex, plan.restoredMessage))
 
       try {
         const survivorRowIds = await submitRewindPrompt(
@@ -1398,7 +1403,7 @@ export function usePromptActions({
           plan.sourceText,
           durableRowIdsForRebind(messages),
           true,
-          undefined,
+          plan.submissionId,
           plan.attachmentRefs
         )
 
@@ -1437,7 +1442,7 @@ export function usePromptActions({
                 retryPlan.sourceText,
                 durableRowIdsForRebind(refreshed),
                 true,
-                undefined,
+                retryPlan.submissionId,
                 retryPlan.attachmentRefs
               )
 
@@ -1581,7 +1586,7 @@ export function usePromptActions({
           retryPlan.sourceText,
           durableRowIdsForRebind(target),
           surfacedConfirmed,
-          undefined,
+          retryPlan.submissionId,
           retryPlan.attachmentRefs
         )
 
@@ -1674,7 +1679,7 @@ export function usePromptActions({
           plan.sourceText,
           durableRowIdsForRebind(messages),
           plan.confirmDeepTruncate,
-          undefined,
+          plan.submissionId,
           plan.attachmentRefs
         )
 

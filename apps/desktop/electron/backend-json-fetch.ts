@@ -28,6 +28,7 @@ export interface BackendJsonTransportDeps {
       gatewayDescriptor?: BackendJsonDescriptor
       headers?: Record<string, string>
       method?: string
+      remoteBackend?: boolean
       timeoutMs?: number
       upload?: unknown
     }
@@ -56,7 +57,7 @@ function fileTransferTimeoutMs(path: string, opts: BackendFetchOptions): number 
   }
 
   const route = path.split('?', 1)[0]
-  const method = opts.method || 'GET'
+  const method = (opts.method || 'GET').toUpperCase()
 
   const fileTransfer =
     Boolean(opts.upload) ||
@@ -134,7 +135,8 @@ export function createBackendJsonFetcher(deps: BackendJsonTransportDeps) {
       // Both legs carry multipart: fetchJsonViaOauthSession builds the same body on the cookie leg.
       return requestWithOauthFallback(descriptor.baseUrl, {
         ensureNativeAccessToken: deps.ensureNativeAccessToken,
-        requestWithBearer: (bearer: string) => deps.fetchJson(url, null, { ...options, bearer }),
+        requestWithBearer: (bearer: string) =>
+          deps.fetchJson(url, null, { ...options, bearer, remoteBackend: descriptor.mode === 'remote' }),
         requestWithCookie: () => deps.fetchJsonViaOauthSession(url, options)
       })
     }
@@ -145,6 +147,8 @@ export function createBackendJsonFetcher(deps: BackendJsonTransportDeps) {
       gatewayDescriptor: descriptor.gatewayEndpoint ? descriptor : undefined,
       headers: descriptor.headers,
       method: opts.method,
+      // An SSH backend is dialled through a loopback port forward; its descriptor marks it remote.
+      remoteBackend: descriptor.mode === 'remote',
       timeoutMs,
       upload: opts.upload
     })
