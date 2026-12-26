@@ -3,6 +3,11 @@
 </p>
 
 # Hermes Agent ☤
+
+> **Hermes Light 定制版 / Licensing:** [`main`](LICENSE) 保留上游 MIT 许可。[`light` 分支](https://github.com/1VeniVediVeci1/hermes-light-veni/tree/light) 中维护者有权许可的原创定制部分采用 [MITNC-1.0（No Claude）](https://github.com/1VeniVediVeci1/hermes-light-veni/blob/light/LICENSE-MITNC)，不影响上游、第三方及旧版本已授予的权利。
+>
+> `main` retains the upstream MIT license. The fork maintainer's original contributions on `light` are covered by MITNC-1.0, excluding Anthropic and other parties defined in Section 2. See [license scope and prior grants](https://github.com/1VeniVediVeci1/hermes-light-veni/blob/light/LICENSE).
+
 <p align="center">
   <a href="https://hermes-agent.nousresearch.com/">Hermes Agent</a> | <a href="https://hermes-agent.nousresearch.com/">Hermes Desktop</a>
 </p>
@@ -238,6 +243,6 @@ for activation, daily use, dependency changes, and leaving the environment.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+This branch: [MIT](LICENSE). For the customized Hermes Light distribution, see the [Light licensing notice](https://github.com/1VeniVediVeci1/hermes-light-veni/blob/light/LICENSE).
 
 Built by [Nous Research](https://nousresearch.com).
