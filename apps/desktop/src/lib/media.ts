@@ -592,6 +592,8 @@ export interface GatewayFileSaveResult {
 }
 
 export interface GatewayFileOrigin {
+  /** Local card identity, never sent to the gateway. */
+  attachmentKey?: string
   /** Backend that owns `path`, fixed when the path was read (see
    *  `captureGatewayFileDownload`). It replaces the window's active connection
    *  outright: an absent `connectionId` keeps legacy profile-pool routing, and
@@ -601,6 +603,16 @@ export interface GatewayFileOrigin {
   profile?: string
   sessionId?: string
   suggestedName?: string
+}
+
+export function gatewayFileOwner(origin: GatewayFileOrigin): OwnerScope {
+  const conn = $connection.get()
+  const session = origin.sessionId && !origin.owner && !origin.profile ? sessionFileOwnerScope(origin.sessionId) : null
+
+  return origin.owner ?? {
+    connectionId: session?.connectionId || conn?.connectionId,
+    profile: session?.profile ?? origin.profile ?? conn?.profile
+  }
 }
 
 // Replacement for opening gateway-local file paths with file://. The host bridge
@@ -621,17 +633,12 @@ export async function downloadGatewayMediaFile(
     throw new Error('Desktop file download bridge is unavailable')
   }
 
-  const conn = $connection.get()
   // A session id travels with the profile that owns the session: the gateway looks it up there.
   // A pinned owner or profile is the caller's answer; an unknown owner keeps the window's profile.
-  const session = origin.sessionId && !origin.owner && !origin.profile ? sessionFileOwnerScope(origin.sessionId) : null
-
-  const owner = origin.owner ?? {
-    connectionId: session?.connectionId || conn?.connectionId,
-    profile: session?.profile ?? origin.profile ?? conn?.profile
-  }
+  const owner = gatewayFileOwner(origin)
 
   return window.hermesDesktop.saveGatewayFile({
+    ...(origin.attachmentKey ? { attachmentKey: origin.attachmentKey } : {}),
     ...(owner.connectionId ? { connectionId: owner.connectionId } : {}),
     path,
     ...(owner.profile ? { profile: owner.profile } : {}),

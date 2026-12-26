@@ -408,7 +408,9 @@ declare global {
       }) => Promise<{ canceled?: boolean; path?: string; saved: boolean }>
       writeClipboard: (text: string) => Promise<boolean>
       readClipboard: () => Promise<string>
+      savedAttachment?: (key: string, explicit?: boolean) => Promise<{ path: string; canOpen: boolean } | null>
       saveGatewayFile?: (payload: {
+        attachmentKey?: string
         connectionId?: null | string
         /** A route that serves this file from the host that wrote it (an allow-listed
          *  `/api/ops/...` download), read instead of the workspace's `/api/fs/download`. */

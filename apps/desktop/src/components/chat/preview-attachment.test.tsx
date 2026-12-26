@@ -24,6 +24,16 @@ vi.mock('@/lib/desktop-fs', () => ({
   readDesktopFileText: vi.fn()
 }))
 
+const attachment = vi.hoisted(() => ({
+  saved: false,
+  canOpen: false,
+  open: vi.fn(async () => {}),
+  reveal: vi.fn(async () => {}),
+  download: vi.fn(async () => true)
+}))
+
+vi.mock('./use-attachment-download', () => ({ useAttachmentDownload: () => attachment }))
+
 vi.mock('@/store/notifications', () => ({ notifyError }))
 
 vi.mock('@/store/preview', async importOriginal => ({
@@ -66,6 +76,8 @@ async function buttons() {
 describe('PreviewAttachment local target classification (#101683)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    attachment.saved = false
+    attachment.canOpen = false
     isDesktopFsRemoteMode.mockReturnValue(false)
   })
 
@@ -122,6 +134,43 @@ describe('PreviewAttachment local target classification (#101683)', () => {
     // The remote path is not on this machine: no native folder action fires.
     expect(openDir).not.toHaveBeenCalled()
     expect(revealPath).not.toHaveBeenCalled()
+  })
+
+  it('opens or reveals a saved copy without losing the remote preview or download', async () => {
+    isDesktopFsRemoteMode.mockReturnValue(true)
+    const { revealPath } = mountDesktopStub(() => fileTarget('/srv/report.md'))
+    attachment.saved = true
+    attachment.canOpen = true
+
+    render(<PreviewAttachment target="/srv/report.md" />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open file' }))
+    fireEvent.click(screen.getByRole('button', { name: 'report.md' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open containing folder' }))
+    expect(attachment.open).toHaveBeenCalledTimes(2)
+    expect(attachment.reveal).toHaveBeenCalledOnce()
+    expect(revealPath).not.toHaveBeenCalled()
+    expect(openPreview).not.toHaveBeenCalled()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Open preview' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Download' }))
+    })
+    expect(openPreview).toHaveBeenCalledWith(expect.objectContaining({ path: '/srv/report.md' }))
+    expect(attachment.download).toHaveBeenCalledOnce()
+  })
+
+  it('offers only reveal for a saved script, with no open action on the filename', () => {
+    isDesktopFsRemoteMode.mockReturnValue(true)
+    attachment.saved = true
+
+    render(<PreviewAttachment target="/srv/run.cmd" />)
+
+    expect(screen.queryByRole('button', { name: 'Open file' })).toBeNull()
+    fireEvent.click(screen.getByText('run.cmd'))
+    fireEvent.click(screen.getByRole('button', { name: 'Open containing folder' }))
+    expect(attachment.open).not.toHaveBeenCalled()
+    expect(attachment.reveal).toHaveBeenCalledOnce()
   })
 
   it('retries an unclassified relative path on a deliberate click', async () => {

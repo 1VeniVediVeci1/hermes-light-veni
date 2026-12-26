@@ -2,14 +2,42 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { Button } from '@/components/ui/button'
+import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { isDesktopFsRemoteMode } from '@/lib/desktop-fs'
-import { Download, FolderOpen, MonitorPlay } from '@/lib/icons'
+import { Download, ExternalLink, Eye, EyeOff, FolderOpen, MonitorPlay } from '@/lib/icons'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
-import { deferNetworkPreview, downloadGatewayMediaFile } from '@/lib/media'
+import { deferNetworkPreview } from '@/lib/media'
 import { previewName } from '@/lib/preview-targets'
 import { notifyError } from '@/store/notifications'
 import { $previewTabSources, closePreviewForSource, openPreview } from '@/store/preview'
+
+import { useAttachmentDownload } from './use-attachment-download'
+
+interface AttachmentActionProps {
+  icon: typeof Download
+  label: string
+  loading?: boolean
+  onClick: () => Promise<void>
+}
+
+function AttachmentAction({ icon: Icon, label, loading, onClick }: AttachmentActionProps) {
+  return (
+    <Tip label={label}>
+      <Button
+        aria-label={label}
+        loading={loading}
+        onClick={() => void onClick()}
+        size="icon-compact"
+        type="button"
+        variant="ghost"
+      >
+        <Icon />
+      </Button>
+    </Tip>
+  )
+}
 
 /** What the Electron main process said about this target's LOCAL filesystem
  * state (#101683). `null` keeps the stock card — remote-backend targets keep
@@ -62,6 +90,7 @@ export function PreviewAttachment({ target }: { target: string }) {
   const storedId = useStore(view.$storedId)
   const runtimeId = useStore(view.$runtimeId)
   const sessionId = storedId || runtimeId || ''
+  const { saved, canOpen, open, reveal, download } = useAttachmentDownload(target, sessionId)
   const openSources = useStore($previewTabSources)
   const [opening, setOpening] = useState(false)
   const [downloading, setDownloading] = useState(false)
@@ -221,12 +250,9 @@ export function PreviewAttachment({ target }: { target: string }) {
     setDownloading(true)
 
     try {
-      // Works in both modes: the Electron main process fetches the bytes
-      // through the session's backend connection (local gateway or remote)
-      // and prompts for a save location.
-      const result = await downloadGatewayMediaFile(target, sessionId ? { sessionId } : undefined)
+      const success = await download()
 
-      if (mountedRef.current && result.saved) {
+      if (mountedRef.current && success) {
         setDownloaded(true)
         setTimeout(() => mountedRef.current && setDownloaded(false), 2000)
       }
@@ -261,6 +287,48 @@ export function PreviewAttachment({ target }: { target: string }) {
           <FolderOpen className="size-3" />
           {t.fileMenu.revealFileManager}
         </button>
+      </div>
+    )
+  }
+
+  const previewLabel = opening
+    ? t.preview.opening
+    : localTarget?.type === 'missing'
+      ? t.preview.unavailable
+      : isActive
+        ? t.preview.hide
+        : t.preview.openPreview
+
+  if (saved && !localTarget) {
+    return (
+      <div className="flex w-full max-w-160 flex-wrap items-center gap-1 rounded-lg border border-(--ui-stroke-tertiary) bg-card/55 px-2.5 py-1.5 text-sm">
+        <div className="flex min-w-0 flex-1 basis-24 items-center gap-2">
+          <span className="grid size-6 shrink-0 place-items-center rounded-md bg-muted/55 text-muted-foreground/85">
+            <MonitorPlay className="size-3.5" />
+          </span>
+          {canOpen ? (
+            <Tip label={target}>
+              <Button className="min-w-0 shrink" onClick={() => void open()} size="inline" type="button" variant="link">
+                <span className="truncate">{name}</span>
+              </Button>
+            </Tip>
+          ) : (
+            <span className="truncate text-[0.78rem] font-medium text-foreground/90" title={target}>
+              {name}
+            </span>
+          )}
+        </div>
+        <div className="ml-auto flex flex-wrap items-center gap-0.5">
+          {canOpen && <AttachmentAction icon={ExternalLink} label={t.statusStack.coding.openFile} onClick={open} />}
+          <AttachmentAction icon={FolderOpen} label={t.fileMenu.revealFileManager} onClick={reveal} />
+          <AttachmentAction icon={Download} label={t.fileMenu.download} loading={downloading} onClick={downloadFile} />
+          <AttachmentAction
+            icon={isActive ? EyeOff : Eye}
+            label={previewLabel}
+            loading={opening}
+            onClick={togglePreview}
+          />
+        </div>
       </div>
     )
   }
@@ -303,13 +371,7 @@ export function PreviewAttachment({ target }: { target: string }) {
         onClick={() => void togglePreview()}
         type="button"
       >
-        {opening
-          ? t.preview.opening
-          : localTarget?.type === 'missing'
-            ? t.preview.unavailable
-            : isActive
-              ? t.preview.hide
-              : t.preview.openPreview}
+        {previewLabel}
       </button>
     </div>
   )

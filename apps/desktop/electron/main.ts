@@ -73,6 +73,7 @@ import {
   packagedReleaseChannel
 } from './app-version'
 import { installApplicationMenuAfterFirstWindow } from './application-menu-startup'
+import { attachmentDownloads } from './attachment-downloads'
 import { joinBackendApiUrl } from './backend-api-url'
 import { stopBackendChild as stopBackendChildImpl, waitForBackendExit } from './backend-child'
 import {
@@ -15313,7 +15314,21 @@ registerSaveDialogIpc(ipcMain, {
   showSaveDialog: options => (mainWindow ? dialog.showSaveDialog(mainWindow, options) : dialog.showSaveDialog(options))
 })
 
-ipcMain.handle('hermes:saveGatewayFile', (_event, payload) => saveGatewayFile(payload))
+const savedAttachments = attachmentDownloads(path.join(app.getPath('userData'), 'attachment-downloads.json'), writeFileAtomic)
+
+ipcMain.handle('hermes:savedAttachment', (_event, key, explicit) => savedAttachments.lookup(key, explicit))
+ipcMain.handle('hermes:saveGatewayFile', async (_event, payload) => {
+  const result = await saveGatewayFile(payload)
+  if (typeof payload?.attachmentKey === 'string' && payload.attachmentKey) {
+    try {
+      savedAttachments.remember(payload.attachmentKey, result)
+    } catch (error) {
+      // The download itself is already complete; don't report a failed save.
+      rememberLog(`[file] failed to remember saved attachment: ${errorMessage(error)}`)
+    }
+  }
+  return result
+})
 
 ipcMain.handle('hermes:saveImageFromUrl', (_event, url) => saveImageFromUrl(String(url || '')))
 
