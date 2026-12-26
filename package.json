@@ -24,7 +24,7 @@
     "type": "git",
     "url": "git+https://github.com/NousResearch/Hermes-Agent.git"
   },
-  "license": "MIT",
+  "license": "(MIT AND LicenseRef-MITNC-1.0)",
   "bugs": {
     "url": "https://github.com/NousResearch/Hermes-Agent/issues"
   },

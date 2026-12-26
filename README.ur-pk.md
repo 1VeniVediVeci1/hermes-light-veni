@@ -14,7 +14,8 @@
   <a href="https://hermesagent.com/">hermesagent.com</a> ·
   <a href="https://hermesagent.com/docs/">دستاویزات</a> ·
   <a href="https://discord.gg/NousResearch">Discord</a> ·
-  <a href="LICENSE">MIT</a>
+  <a href="LICENSE">Hermes Agent: MIT</a> ·
+  <a href="LICENSE-MITNC">Light: MITNC-1.0</a>
 </p>
 
 <p align="center" dir="ltr">
@@ -266,7 +267,7 @@ PM اور Python 3.14 کے ٹیسٹ ماحول اور تصدیقی کمانڈز 
 
 ## لائسنس (License)
 
-MIT — تفصیلات کے لیے [LICENSE](LICENSE) دیکھیں۔
+اصل Hermes Agent کا [MIT لائسنس](LICENSE) برقرار ہے۔ اس فورک کے منتظم کی اپنی تبدیلیوں پر [MITNC-1.0 (No Claude)](LICENSE-MITNC) لاگو ہوتا ہے۔ پہلے دیے گئے حقوق برقرار ہیں۔
 
 [نوس ریسرچ (Nous Research)](https://nousresearch.com) کی جانب سے تیار کردہ۔
 

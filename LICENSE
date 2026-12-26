@@ -1,3 +1,23 @@
+Hermes Light (1VeniVediVeci1/hermes-light-veni, light branch)
+
+Different licenses cover different portions of this distribution. They are
+not alternative licenses for the entire work.
+
+* Original additions and modifications by 1VeniVediVeci1 in this fork, to
+  the extent the maintainer holds the rights to license them, are offered
+  under the MIT + NO CLAUDE License (MITNC-1.0). See the accompanying
+  LICENSE-MITNC for the full terms, including Section 2. In mixed files,
+  this applies only to the maintainer's contributions.
+* Hermes Agent code from Nous Research remains under the MIT License below.
+  Third-party material retains its own licenses and notices.
+
+This notice applies starting with the revision that introduces LICENSE-MITNC.
+It does not revoke any rights already granted for earlier versions.
+When redistributing the combined work, include both license files and retain
+the applicable third-party notices.
+
+---
+
 MIT License
 
 Copyright (c) 2025 Nous Research

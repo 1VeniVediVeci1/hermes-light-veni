@@ -12,7 +12,8 @@
   <a href="https://hermesagent.com/">hermesagent.com</a> ·
   <a href="https://hermesagent.com/docs/">Docs</a> ·
   <a href="https://discord.gg/NousResearch">Discord</a> ·
-  <a href="LICENSE">MIT</a>
+  <a href="LICENSE">Upstream: MIT</a> ·
+  <a href="LICENSE-MITNC">Light changes: MITNC-1.0</a>
 </p>
 
 <p align="center" dir="ltr">
@@ -269,7 +270,9 @@ for activation, daily use, dependency changes, and leaving the environment.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+This is a source-available fork. The maintainer's original Light changes are covered by the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE-MITNC), which excludes Anthropic and the other parties defined in Section 2. It is not a non-commercial license.
+
+Upstream Hermes Agent remains MIT. See [LICENSE](LICENSE) for the scope, original notices and terms. Earlier grants are unaffected.
 
 **Forks & third-party credentials:** Open-source forks and redistributions of Hermes Agent need their own Google Cloud OAuth client and must not reuse Nous Research's Client ID. A fork's own client will not get Connect with Gemini access unless Google approves it.
 

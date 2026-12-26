@@ -12,7 +12,8 @@
   <a href="https://hermesagent.com/">hermesagent.com</a> ·
   <a href="https://hermesagent.com/docs/">文档</a> ·
   <a href="https://discord.gg/NousResearch">Discord</a> ·
-  <a href="LICENSE">MIT</a>
+  <a href="LICENSE">上游：MIT</a> ·
+  <a href="LICENSE-MITNC">Light 定制部分：MITNC-1.0</a>
 </p>
 
 <p align="center" dir="ltr">
@@ -220,6 +221,8 @@ PM 引导、Python 3.14 测试环境和规范验证命令见
 
 ## 许可证
 
-MIT — 详见 [LICENSE](LICENSE)。
+本分支公开源码。维护者有权许可的原创定制部分采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE-MITNC)，不向 Anthropic 及第 2 条定义的其他排除方授予许可。这不是禁止商业使用的协议。
+
+上游 Hermes Agent 仍采用 MIT，第三方内容保留原许可，旧版本已授予的权利不变。详见 [许可范围与上游声明](LICENSE)。
 
 由 [Nous Research](https://nousresearch.com) 构建。

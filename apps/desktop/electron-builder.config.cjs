@@ -167,6 +167,7 @@ module.exports = {
       }
     : {}),
   extraResources: [
+    ...(light ? ['LICENSE', 'LICENSE-MITNC'].map(name => ({ from: path.resolve(__dirname, '../..', name), to: name })) : []),
     {
       from: 'build/install-stamp.json',
       to: 'install-stamp.json'

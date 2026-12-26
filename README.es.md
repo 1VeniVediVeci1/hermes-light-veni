@@ -12,7 +12,8 @@
   <a href="https://hermesagent.com/">hermesagent.com</a> ·
   <a href="https://hermesagent.com/docs/">Documentación</a> ·
   <a href="https://discord.gg/NousResearch">Discord</a> ·
-  <a href="LICENSE">MIT</a>
+  <a href="LICENSE">Hermes Agent: MIT</a> ·
+  <a href="LICENSE-MITNC">Cambios de Light: MITNC-1.0</a>
 </p>
 
 <p align="center" dir="ltr">
@@ -232,6 +233,6 @@ de verificación están en [Development Setup](CONTRIBUTING.md#development-setup
 
 ## Licencia
 
-MIT — ver [LICENSE](LICENSE).
+Hermes Agent conserva la [licencia MIT](LICENSE). Los cambios originales del responsable de este fork se distribuyen bajo [MITNC-1.0 (No Claude)](LICENSE-MITNC). Las licencias anteriores siguen vigentes.
 
 Creado por [Nous Research](https://nousresearch.com).
