@@ -1,5 +1,6 @@
 import type { BackendFetchOptions } from './api-transport'
 import { joinBackendApiUrl } from './backend-api-url'
+import { localFileJson, LocalFileUpload, sendLocalFile } from './local-file-upload'
 import { requestWithOauthFallback } from './oauth-rest-request'
 import {
   fetchAllProfilesAggregatePerProfile,
@@ -47,7 +48,7 @@ export interface BackendJsonTransportDeps {
 }
 
 const FILE_READ_ROUTES = new Set(['/api/fs/read-text', '/api/fs/read-data-url', '/api/media/proxy'])
-const FILE_UPLOAD_ROUTES = new Set(['/api/chat/image-upload', '/api/chat/file-upload'])
+const FILE_UPLOAD_ROUTES = new Set(['/api/chat/image-upload', '/api/chat/media-upload', '/api/chat/file-upload'])
 
 // Hermes Light: uploads and file reads have no size cap, so they get no deadline unless the caller set one
 // (fetchJson / fetchJsonViaOauthSession treat an explicit 0 as unbounded).
@@ -94,6 +95,13 @@ export function createBackendJsonFetcher(deps: BackendJsonTransportDeps) {
   async function fetchJsonForBackend(descriptor: any, path: string, opts: BackendFetchOptions = {}): Promise<any> {
     const url = joinBackendApiUrl(descriptor.baseUrl, path)
     const timeoutMs = fileTransferTimeoutMs(path, opts)
+    const file = opts.upload instanceof LocalFileUpload ? opts.upload : null
+    // The dial that produced this descriptor may have followed a switch of the primary.
+    file?.assertDestination()
+
+    // A local file's encoding depends on the gateway it reaches; any other upload goes out as given.
+    const withUpload = (send: (upload: unknown) => Promise<unknown>) =>
+      file ? sendLocalFile(file, send) : send(opts.upload)
 
     if (opts.method === 'POST' && path.startsWith('/api/cron/jobs/paused/')) {
       await checkPausedRoute(path, probe => fetchJsonForBackend(descriptor, probe, { timeoutMs: opts.timeoutMs }))
@@ -129,29 +137,44 @@ export function createBackendJsonFetcher(deps: BackendJsonTransportDeps) {
     }
 
     if (descriptor.authMode === 'oauth') {
-      const { body, freshSocket, method, upload } = opts
-      const options = { body, freshSocket, headers: descriptor.headers, method, timeoutMs, upload }
+      const { body, freshSocket, method } = opts
+      const options = { body, freshSocket, headers: descriptor.headers, method, timeoutMs }
 
-      // Both legs carry multipart: fetchJsonViaOauthSession builds the same body on the cookie leg.
+      // A streamed image needs JSON on the cookie leg; byte uploads retain multipart.
       return requestWithOauthFallback(descriptor.baseUrl, {
         ensureNativeAccessToken: deps.ensureNativeAccessToken,
         requestWithBearer: (bearer: string) =>
-          deps.fetchJson(url, null, { ...options, bearer, remoteBackend: descriptor.mode === 'remote' }),
-        requestWithCookie: () => deps.fetchJsonViaOauthSession(url, options)
+          withUpload(upload =>
+            deps.fetchJson(url, null, {
+              ...options,
+              bearer,
+              remoteBackend: descriptor.mode === 'remote',
+              upload
+            })
+          ),
+        requestWithCookie: async () => {
+          if (file) {
+            return deps.fetchJsonViaOauthSession(url, { ...options, body: await localFileJson(file) })
+          }
+
+          return deps.fetchJsonViaOauthSession(url, { ...options, upload: opts.upload })
+        }
       })
     }
 
-    return deps.fetchJson(url, descriptor.token, {
-      body: opts.body,
-      freshSocket: opts.freshSocket,
-      gatewayDescriptor: descriptor.gatewayEndpoint ? descriptor : undefined,
-      headers: descriptor.headers,
-      method: opts.method,
-      // An SSH backend is dialled through a loopback port forward; its descriptor marks it remote.
-      remoteBackend: descriptor.mode === 'remote',
-      timeoutMs,
-      upload: opts.upload
-    })
+    return withUpload(upload =>
+      deps.fetchJson(url, descriptor.token, {
+        body: opts.body,
+        freshSocket: opts.freshSocket,
+        gatewayDescriptor: descriptor.gatewayEndpoint ? descriptor : undefined,
+        headers: descriptor.headers,
+        method: opts.method,
+        // An SSH backend is dialled through a loopback port forward; its descriptor marks it remote.
+        remoteBackend: descriptor.mode === 'remote',
+        timeoutMs,
+        upload
+      })
+    )
   }
 
   return fetchJsonForBackend

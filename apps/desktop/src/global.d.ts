@@ -5,6 +5,7 @@ import type { TranslucencyState } from '@hermes/shared/translucency'
 import type { ChallengeOutcome } from '../electron/challenge-window'
 import type { CloudMachinesBridge } from '../electron/cloud-machines-types'
 import type { ScreenshotApi } from '../electron/command-screenshot-types'
+import type { RemoteLaunchTarget } from '../electron/feature-flags'
 import type { GatewayServiceBridge } from '../electron/gateway-service-types'
 import type { HudModifierApi } from '../electron/hud-modifier-types'
 import type { MachineProfile } from '../electron/machine-profile'
@@ -384,6 +385,10 @@ declare global {
       readFileDataUrl: (filePath: string, mode?: 'automatic') => Promise<string | HermesReadFileErrorResult>
       /** Read client-local bytes for an attachment upload. */
       readFileDataUrlForAttach?: (filePath: string) => Promise<string | HermesReadFileErrorResult>
+      /** Upload an image or clip on this machine to the gateway's chat staging route. Main reads and
+       *  streams the file, so its bytes never cross IPC. Absent, or refused as "No handler registered",
+       *  on an older shell. */
+      uploadLocalFile?: <T>(request: HermesLocalFileUploadRequest) => Promise<T>
       readFileText: (
         filePath: string,
         options?: { automatic?: boolean; full?: boolean; workspaceRoot?: string }
@@ -502,6 +507,10 @@ declare global {
       assumeFreshInstall?: boolean
       /** Main-process fact: this app launch's id, the same in every window until the app quits. */
       launchId?: string
+      /** Main-process fact: the profile this machine serves the window's first connection as. Null when
+       *  that connection is to another machine. */
+      localProfile?: null | string
+      remoteLaunch?: null | RemoteLaunchTarget
       /** Sanitized local `display.skin`, available before any gateway connects. */
       localSkin?: { profile: string; skin: HermesSkin } | null
       /** This machine's shared UI preferences store (#145213): preload IPC natively,
@@ -833,6 +842,12 @@ declare global {
         sourceMoved?: boolean
         /** A plugin of that name is installed: Force replaces it. */
         exists?: boolean
+      }>
+      /** Move the app's copy of a plugin's page to the commit an agent on another machine has. Only a copy that
+       *  follows this `follower` (or nobody yet) and came from the same repository moves; else `skipped`. */
+      followDesktopHalf?: (payload: { package: string; source: string; sha: string; follower: string }) => Promise<{
+        status: 'current' | 'failed' | 'skipped' | 'updated'
+        error?: string
       }>
       /** Delete a STANDALONE desktop plugin folder (`<desktop-plugins root>/<name>`);
        *  Electron re-checks containment and refuses unified-package halves. */
@@ -1484,6 +1499,7 @@ export interface DesktopRegistryConnection {
   remoteHermesPath?: string
   remoteProfile?: string
   agentExec?: boolean
+  description?: string
   tokenSet: boolean
   tokenPreview: null | string
   // Names of the stored extra gateway headers (Cloudflare Access etc.);
@@ -1543,6 +1559,7 @@ export interface DesktopRegistryConnectionInput {
   remoteHermesPath?: string
   remoteProfile?: string
   agentExec?: boolean
+  description?: string
 }
 
 // One agent in the union roster: a profile on a registered source, with the
@@ -1659,6 +1676,8 @@ export interface DesktopConnectionProbeResult {
   baseUrl: string
   reachable: boolean
   authMode: 'oauth' | 'token' | 'unknown'
+  /** The gateway takes a session token, even when `authMode` is `oauth`. */
+  acceptsSessionToken: boolean
   providers: DesktopAuthProvider[]
   version: string | null
   error: string | null
@@ -1906,6 +1925,12 @@ export interface HermesApiRequest {
   priority?: 'foreground'
 }
 
+export interface HermesLocalFileUploadRequest extends Pick<HermesApiRequest, 'connectionId' | 'passive' | 'profile'> {
+  filePath: string
+  filename: string
+  path: '/api/chat/image-upload' | '/api/chat/media-upload'
+}
+
 export interface HermesPreviewTarget {
   binary?: boolean
   byteSize?: number
@@ -1924,6 +1949,8 @@ export interface HermesPreviewTarget {
 export interface HermesReadFileTextResult {
   binary?: boolean
   byteSize?: number
+  /** The gateway's write-text can write text as sent (`exact`). Missing on gateways that write in text mode. */
+  exactWrites?: boolean
   language?: string
   mimeType?: string
   path: string

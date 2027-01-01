@@ -1,4 +1,4 @@
-import { hermesApi } from '@/api/client'
+import { hermesApi, uploadLocalFile } from '@/api/client'
 import type { HermesStagedUpload } from '@/global'
 import type { ComposerAttachment } from '@/store/composer'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -103,18 +103,31 @@ export async function uploadServerOwnedImage(
 ): Promise<ComposerAttachment> {
   const route = httpUploadRoute(destination)
 
-  const dataUrl = clip
-    ? await readFileDataUrlForAttach(path)
-    : attachment.previewUrl?.includes(';base64,')
-      ? attachment.previewUrl
-      : await window.hermesDesktop?.readFileDataUrl(path)
+  const endpoint = clip ? '/api/chat/media-upload' : '/api/chat/image-upload'
+  const inHand = !clip && attachment.previewUrl?.includes(';base64,') ? attachment.previewUrl : null
 
-  if (typeof dataUrl !== 'string' || !dataUrl) {
-    throw new Error(`Could not read ${label}`)
+  // Main streams a file on this machine itself; only bytes already here, a browser tab's file and an
+  // older shell take the data-URL path below.
+  let result = inHand
+    ? null
+    : await uploadLocalFile<{ path: string; mime_type: string }>({
+        ...route,
+        filename: label,
+        filePath: path,
+        path: endpoint
+      })
+
+  if (!result) {
+    const dataUrl =
+      inHand ?? (clip ? await readFileDataUrlForAttach(path) : await window.hermesDesktop?.readFileDataUrl(path))
+
+    if (typeof dataUrl !== 'string' || !dataUrl) {
+      throw new Error(`Could not read ${label}`)
+    }
+
+    assertUploadRoute(destination, route.connectionId)
+    result = await postChatMedia(route, dataUrl, label, clip)
   }
-
-  assertUploadRoute(destination, route.connectionId)
-  const result = await postChatMedia(route, dataUrl, label, clip)
 
   return {
     ...attachment,

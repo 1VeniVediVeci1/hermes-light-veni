@@ -78,12 +78,10 @@ export async function canonicalGroupRequest<T>(
   }
 
   // The descriptor overload never falls back to the foreground gateway.
-  const profileRoute = canonicalGroupProfileRoute(route)
-  const scoped = { ...params, profile: route.profile }
+  const target = canonicalGroupProfileRoute(route)
+  const sent = { ...params, profile: route.profile }
 
-  return timeoutMs === undefined
-    ? host.requestProfile<T>(profileRoute, method, scoped)
-    : host.requestProfile<T>(profileRoute, method, scoped, timeoutMs)
+  return timeoutMs === undefined ? host.requestProfile<T>(target, method, sent) : host.requestProfile<T>(target, method, sent, timeoutMs)
 }
 
 /** The SDK route a room's authority is reached on (its own profile, served by its connection). */

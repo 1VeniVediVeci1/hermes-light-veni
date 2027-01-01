@@ -293,6 +293,7 @@ describe('connection-aware plugin host APIs', () => {
       }
     ])
     expect(refreshProfiles).toHaveBeenCalledOnce()
+    expect(refreshProfiles).toHaveBeenCalledWith({ maxAgeMs: 5 * 60_000 })
     expect(getProfileRoutes).toHaveBeenCalledWith(['desktop-primary', 'remote-worker'])
   })
 

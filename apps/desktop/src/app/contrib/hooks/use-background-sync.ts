@@ -87,6 +87,7 @@ import type { ClientSessionState } from '../../types'
 import { type DispatchedSessionRpcOwner, dispatchedSessionRpcOwner, sessionRpcOwner } from '../session-rpc-dispatcher'
 import type { GatewayRequester } from '../types'
 
+import { attachReturnAndSessionBackstop } from './background-sync-return'
 import {
   emptyPageOverPopulatedTranscript,
   preserveLocalTranscriptRows,
@@ -774,10 +775,15 @@ const ACTIVE_MESSAGING_SESSION_BACKSTOP_INTERVAL_MS = 30_000
 // alarming (and clicking the row appeared to "fix" it by touching the live
 // session). This snapshot is small and already polled at 1.5s by the TUI.
 const LIVE_SESSION_STATUS_POLL_INTERVAL_MS = 1_500
-// With change events the snapshot re-pulls on every sessions.changed tick, so
-// the interval only covers the degraded-socket edge the stream can't replay
-// (see rehydrateLiveSessionStatuses) — 30s is plenty for that.
-const LIVE_SESSION_STATUS_BACKSTOP_INTERVAL_MS = 30_000
+// With change events the snapshot re-pulls on `sessions.changed` (leading-edge,
+// then coalesced during bursts), so the interval only covers the degraded-socket
+// edge the stream can't replay (see rehydrateLiveSessionStatuses) — matching
+// `CRON_BACKSTOP_INTERVAL_MS` instead of polling every 30 s while idle.
+export const LIVE_SESSION_STATUS_BACKSTOP_INTERVAL_MS = 5 * 60_000
+// Minimum gap between consecutive `sessions.changed`-triggered `session.active_list`
+// snapshots during bursts (e.g. many subagents flushing every 2 s). The first
+// tick still runs immediately; trailing ticks inside the gap collapse into one.
+export const LIVE_SESSION_STATUS_TICK_GAP_MS = 5_000
 // A typing burst keeps the composer's contentEditable input handling on the
 // same renderer main thread as the list refresh above (#95033): with a large
 // session store, one refresh pass can block keystroke echo long enough that
@@ -1223,6 +1229,11 @@ function visiblePoll(intervalMs: number, tick: () => void): () => void {
     tick()
   }
 
+  const runOnWake = () => {
+    lastRunAt = Date.now()
+    tick()
+  }
+
   let intervalId = window.setInterval(runOnInterval, batteryPollInterval(intervalMs, $onBattery.get()))
 
   const unsubscribeBattery = $onBattery.listen(onBattery => {
@@ -1232,9 +1243,11 @@ function visiblePoll(intervalMs: number, tick: () => void): () => void {
 
   document.addEventListener('visibilitychange', runOnReturn)
   window.addEventListener('focus', runOnReturn)
+  const unsubscribePower = window.hermesDesktop?.onPowerResume?.(runOnWake)
 
   return () => {
     unsubscribeBattery()
+    unsubscribePower?.()
     window.clearInterval(intervalId)
     document.removeEventListener('visibilitychange', runOnReturn)
     window.removeEventListener('focus', runOnReturn)
@@ -1440,6 +1453,33 @@ export function useBackgroundSync({
     }
   }, [activeConnectionId, activeGatewayProfile, gatewayState, refreshCurrentModel, refreshSessions, requestGateway])
 
+  useEffect(() => {
+    if (gatewayState !== 'open') {
+      return
+    }
+
+    // Share the sidebar's return/wake read with inactive cached transcripts,
+    // even while the foreground is a messaging session.
+    const refreshList = () => warmTranscripts?.hasInactiveRows()
+      ? warmTranscripts.afterListRefresh(refreshSessions).catch(() => undefined)
+      : refreshSessions()
+
+    return attachReturnAndSessionBackstop({
+      activeConnectionId,
+      activeGatewayProfile,
+      isTypingBurstActive,
+      onWake: () => {
+        void refreshCurrentModel()
+        void refreshActiveProfile()
+        void refreshList()
+        void refreshProjects()
+        void refreshProjectTree()
+      },
+      refreshSessions: refreshList,
+      remainingTypingQuietMs
+    })
+  }, [activeConnectionId, activeGatewayProfile, gatewayState, refreshCurrentModel, refreshSessions, warmTranscripts])
+
   // Reconnect backstop (#94779): turns that finished while the socket was
   // down never replay their sessions.changed tick, so the open transcript
   // stayed stale until the user reopened it. Pull one signature-gated tail on
@@ -1483,11 +1523,33 @@ export function useBackgroundSync({
   // the reconcile is signature-gated, so an unchanged transcript costs one
   // cheap tail read. Messaging transcripts keep their own visible poll below.
   useEffect(() => {
-    if (gatewayState !== 'open' || (activeIsMessaging && !warmTranscripts)) {
+    if (gatewayState !== 'open' || activeIsMessaging) {
       return
     }
 
     let lastRefreshAt = 0
+
+    const runTranscriptRefresh = () => {
+      lastRefreshAt = Date.now()
+
+      // The main pane resolves only with a selected session; a workspace whose
+      // pane shows just bot tiles has none, and the tile reconcile below still
+      // owes those tiles their catch-up.
+      if (activeSessionId && activeStoredSessionId) {
+        requestActiveTranscriptRefresh(true)
+      }
+
+      // Workspace tiles share the zombie-socket blind spot: the sessions.changed
+      // tick that would have reconciled them does not replay on wake, and bot
+      // canonical chats never resolve through the main-pane path. The shared
+      // signature gate keeps a no-change pass free (#125532).
+      void reconcileTileTranscripts({
+        requestSequenceRef: tileRequestSequenceRef,
+        signatureRef: tileSignatureRef,
+        tileRequestSequencesRef,
+        updateSessionState
+      })
+    }
 
     const refreshOnReturn = (event?: Event) => {
       // Each leg gates on its own signal: a window that is visible but never
@@ -1507,51 +1569,25 @@ export function useBackgroundSync({
         return
       }
 
-      lastRefreshAt = now
-
-      // The main pane resolves only with a selected session; a workspace whose
-      // pane shows just bot tiles has none, and the tile reconcile below still
-      // owes those tiles their catch-up.
-      if (warmTranscripts?.hasInactiveRows()) {
-        // A return may be the first signal after sleep; sample the current
-        // sidebar rows before deciding which cached transcripts to read.
-        void warmTranscripts.afterListRefresh(refreshSessions).catch(() => undefined)
-      }
-      if (activeIsMessaging) {
-        return
-      }
-      if (activeSessionId && activeStoredSessionId) {
-        requestActiveTranscriptRefresh(true)
-      }
-
-      // Workspace tiles share the zombie-socket blind spot: the sessions.changed
-      // tick that would have reconciled them does not replay on wake, and bot
-      // canonical chats never resolve through the main-pane path. The shared
-      // signature gate keeps a no-change pass free (#125532).
-      void reconcileTileTranscripts({
-        requestSequenceRef: tileRequestSequenceRef,
-        signatureRef: tileSignatureRef,
-        tileRequestSequencesRef,
-        updateSessionState
-      })
+      runTranscriptRefresh()
     }
 
     document.addEventListener('visibilitychange', refreshOnReturn)
     window.addEventListener('focus', refreshOnReturn)
+    const unsubscribePower = window.hermesDesktop?.onPowerResume?.(runTranscriptRefresh)
 
     return () => {
       document.removeEventListener('visibilitychange', refreshOnReturn)
       window.removeEventListener('focus', refreshOnReturn)
+      unsubscribePower?.()
     }
   }, [
     activeIsMessaging,
     activeSessionId,
     activeStoredSessionId,
     gatewayState,
-    refreshSessions,
     requestActiveTranscriptRefresh,
-    updateSessionState,
-    warmTranscripts
+    updateSessionState
   ])
 
   // A reconnect loses renderer-only working/attention atoms while the backend
@@ -1633,11 +1669,46 @@ export function useBackgroundSync({
       }
     }
 
+    let lastTickRefreshAt = -Infinity
+    let tickTimer: null | number = null
+
+    const scheduleTickRefresh = () => {
+      if (cancelled) {
+        return
+      }
+
+      const now = Date.now()
+      const since = now - lastTickRefreshAt
+
+      if (since >= LIVE_SESSION_STATUS_TICK_GAP_MS) {
+        if (tickTimer !== null) {
+          window.clearTimeout(tickTimer)
+          tickTimer = null
+        }
+
+        lastTickRefreshAt = now
+        void refreshLiveStatuses()
+
+        return
+      }
+
+      if (tickTimer === null) {
+        tickTimer = window.setTimeout(() => {
+          tickTimer = null
+
+          if (!cancelled) {
+            lastTickRefreshAt = Date.now()
+            void refreshLiveStatuses()
+          }
+        }, LIVE_SESSION_STATUS_TICK_GAP_MS - since)
+      }
+    }
+
     const unsubscribe = $sessionsChangeTick.listen(tick => {
       const notice = sessionsChangeNoticeForTick(tick)
 
       if (sessionsNoticeMatchesOwner(notice, activeConnectionId, activeGatewayProfile)) {
-        void refreshLiveStatuses()
+        scheduleTickRefresh()
       }
     })
 
@@ -1650,6 +1721,12 @@ export function useBackgroundSync({
 
     return () => {
       cancelled = true
+
+      if (tickTimer !== null) {
+        window.clearTimeout(tickTimer)
+        tickTimer = null
+      }
+
       unsubscribe()
       dispose()
     }

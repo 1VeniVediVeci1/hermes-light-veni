@@ -11,6 +11,7 @@ import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakd
 import { eventSourceMatchesOwner, gatewayEventSource } from '@/lib/replay-gap-owner'
 import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
 import { clearClarifyRequest } from '@/store/clarify'
+import { $focusedWindowProfile } from '@/store/focused-agent'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import {
   noteChangeNoticeConnectionReady,
@@ -52,13 +53,13 @@ function onGatewayReady(
   connectionId: null | string
 ): void {
   const activeConn = fromActiveConnection(event)
-  const activeProfile = normalizeProfileKey($activeGatewayProfile.get())
+  const activeProfile = $focusedWindowProfile.get()
   const launchProfile = ready?.skin_profile?.trim()
     ? normalizeProfileKey(ready.skin_profile)
     : event.profile?.trim()
       ? normalizeProfileKey(event.profile)
       : null
-  const launchIsActive = activeSource && (!launchProfile || launchProfile === activeProfile)
+  const launchIsActive = launchProfile ? launchProfile === activeProfile : activeSource
 
   if (activeSource || connectionId) {
     const hydrateProfile = launchProfile && launchProfile !== 'default' ? launchProfile : undefined
@@ -98,7 +99,7 @@ function onGatewayReady(
 
   // Backends with the change watcher broadcast pet/cron/sessions change
   // events; consumers demote their legacy polls to slow backstops.
-  setChangeEventsAvailable(Boolean(ready?.change_events))
+  setChangeEventsAvailable(Boolean(ready?.change_events), connectionId)
   noteChangeNoticeConnectionReady(connectionId, ready?.replay_epoch)
 
   if (activeSource) {
@@ -171,14 +172,17 @@ function onSkinChanged(event: GatewayEvent, payload: unknown, fromActiveSource: 
 
   if (wireProfile) {
     if (fromActiveConnection(event)) {
-      const matchesActive = wireProfile === normalizeProfileKey($activeGatewayProfile.get())
+      const matchesActive = wireProfile === $focusedWindowProfile.get()
       ingestBackendSkin(skin, { apply: matchesActive, profile: wireProfile, background: !matchesActive, connectionId })
     } else if (event.connectionId?.trim()) {
       // Another gateway's switch: kept for that gateway, painted once it is the one on screen.
       ingestBackendSkin(skin, { apply: false, profile: wireProfile, activeConnection: false, connectionId })
     }
   } else if (fromActiveSource()) {
-    ingestBackendSkin(skin, { apply: true, profile: event.profile ?? null, connectionId })
+    // Older senders only identify the socket's profile, which may not be the focused agent.
+    const profile = normalizeProfileKey(event.profile ?? $activeGatewayProfile.get())
+    const background = profile !== $focusedWindowProfile.get()
+    ingestBackendSkin(skin, { apply: !background, profile, background, connectionId })
   }
 }
 
