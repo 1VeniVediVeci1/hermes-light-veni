@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PRIMARY_SESSION_VIEW, SessionViewProvider } from '@/app/chat/session-view'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
+import { pickRevealLabel } from '@/lib/reveal-label'
 import type * as PreviewStore from '@/store/preview'
 
 // #101683 regression coverage: the delivered-file card must branch on the
@@ -45,6 +46,7 @@ vi.mock('@/store/preview', async importOriginal => ({
 }))
 
 const previousDesktop = window.hermesDesktop
+const revealLabel = pickRevealLabel('Show in Finder', 'Show in Explorer', 'Open containing folder')
 
 function fileTarget(path: string, previewKind = 'text') {
   return {
@@ -109,11 +111,11 @@ describe('PreviewAttachment local target classification (#101683)', () => {
 
     render(<PreviewAttachment target="/work/report.md" />)
 
-    await screen.findByRole('button', { name: 'Open containing folder' })
-    expect(await buttons()).toEqual(['Open containing folder', 'Open preview'])
+    await screen.findByRole('button', { name: revealLabel })
+    expect(await buttons()).toEqual([revealLabel, 'Open preview'])
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Open containing folder' }))
+      fireEvent.click(screen.getByRole('button', { name: revealLabel }))
     })
 
     expect(revealPath).toHaveBeenCalledWith('/work/report.md')
@@ -147,7 +149,7 @@ describe('PreviewAttachment local target classification (#101683)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Open file' }))
     fireEvent.click(screen.getByRole('button', { name: 'report.md' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Open containing folder' }))
+    fireEvent.click(screen.getByRole('button', { name: revealLabel }))
     expect(attachment.open).toHaveBeenCalledTimes(2)
     expect(attachment.reveal).toHaveBeenCalledOnce()
     expect(window.hermesDesktop?.normalizePreviewTarget).not.toHaveBeenCalled()
@@ -170,7 +172,7 @@ describe('PreviewAttachment local target classification (#101683)', () => {
 
     expect(screen.queryByRole('button', { name: 'Open file' })).toBeNull()
     fireEvent.click(screen.getByText('run.cmd'))
-    fireEvent.click(screen.getByRole('button', { name: 'Open containing folder' }))
+    fireEvent.click(screen.getByRole('button', { name: revealLabel }))
     expect(attachment.open).not.toHaveBeenCalled()
     expect(attachment.reveal).toHaveBeenCalledOnce()
   })
@@ -191,9 +193,9 @@ describe('PreviewAttachment local target classification (#101683)', () => {
       </SessionViewProvider>
     )
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Open containing folder' }))
+    fireEvent.click(await screen.findByRole('button', { name: revealLabel }))
     // Its gateway has no such file: neither Download nor the gateway-backed preview is offered.
-    expect(await buttons()).toEqual(['Open containing folder', 'Open'])
+    expect(await buttons()).toEqual([revealLabel, 'Open'])
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open' })))
 
     expect(revealPath).toHaveBeenCalledWith('/home/me/report.md')

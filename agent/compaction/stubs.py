@@ -831,7 +831,7 @@ class ProactivePruneMixin:
         if demote_end <= prune_boundary:
             return 0
         # Repricing the tail after each visit is quadratic. Only replaced rows change its total.
-        region_tokens = sum(cc._estimate_msg_budget_tokens(result[i]) for i in range(start, len(result)))
+        region_tokens = sum(map(self._tail_row_pricer(result), range(start, len(result))))
         if region_tokens <= soft_ceiling:
             return 0
         demoted = 0
